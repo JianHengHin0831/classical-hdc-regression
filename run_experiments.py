@@ -11,7 +11,7 @@ from src.utils.dataset import load_and_clean_dataset, scaffold_split
 from src.utils.metrics import (
     calculate_regression_metrics,
     aggregate_seeded_runs,
-    compute_mann_whitney_u,
+    compute_wilcoxon_signed_rank,
     format_metrics_summary
 )
 from src.encoders.smiles_encoder import MoleHDSMILESEncoder
@@ -172,15 +172,19 @@ def main():
         
     if "solver" in errors_dict and "iterative" in errors_dict:
         print("===============================================================")
-        print("STATISTICAL HYPOTHESIS TESTING (RO3: Mann-Whitney U Test)")
+        print("STATISTICAL HYPOTHESIS TESTING (RO3: Wilcoxon Signed-Rank Test)")
         print("---------------------------------------------------------------")
-        test_result = compute_mann_whitney_u(errors_dict["solver"], errors_dict["iterative"], alternative="less")
-        print(f"Mann-Whitney U Statistic: {test_result['u_statistic']:.4f}")
+        test_result = compute_wilcoxon_signed_rank(
+            errors_dict["solver"], errors_dict["iterative"], alternative="less"
+        )
+        print(f"Wilcoxon Statistic      : {test_result['statistic']:.4f}")
         print(f"Asymptotic p-value      : {test_result['p_value']:.4e}")
-        print(f"Statistically Significant (p < 0.05): {test_result['significant_at_0_05']}")
+        print(
+            f"Statistically Significant (p < 0.05): {test_result['significant_at_0_05']}"
+        )
         results_dict["hypothesis_test_solver_vs_iterative"] = test_result
         print("===============================================================\n")
-        
+
     output_filename = f"results_{args.dataset}_{args.encoder}_{args.split_type}_{args.dim}dim_{int(time.time())}.json"
     output_path = os.path.join(args.output_dir, output_filename)
     with open(output_path, "w") as f:

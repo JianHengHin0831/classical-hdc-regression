@@ -55,41 +55,47 @@ import numpy as np
 from scipy import stats
 
 
-def compute_mann_whitney_u(
-    errors_model_a, errors_model_b, alternative="two-sided"
-):
-  """Performs Mann-Whitney U test on the absolute prediction error distributions
-
-  between two regression paradigms.
-
-  Args:
-      errors_model_a (array-like): Absolute errors from Model A (e.g. Solver).
-      errors_model_b (array-like): Absolute errors from Model B (e.g.
-        Iterative).
-      alternative (str): 'two-sided', 'less' (testing if Error_A < Error_B), or
-        'greater'.
-
-  Returns:
-      dict: Statistical test results including U statistic, p-value, and
-      hypothesis outcome.
-  """
-  errors_a = np.abs(np.asarray(errors_model_a).flatten())
-  errors_b = np.abs(np.asarray(errors_model_b).flatten())
-
-  u_stat, p_value = stats.mannwhitneyu(
-      errors_a, errors_b, alternative=alternative
-  )
-  is_significant = p_value < 0.05
-
-  return {
-      "u_statistic": float(u_stat),
-      "p_value": float(p_value),
-      "significant_at_0_05": bool(is_significant),
-      "hypothesis_rejected": bool(is_significant),
-      "mean_abs_error_a": float(np.mean(errors_a)),
-      "mean_abs_error_b": float(np.mean(errors_b)),
-  }
-
+def compute_wilcoxon_signed_rank(errors_model_a, errors_model_b, alternative="two-sided"):
+    """
+    Performs Wilcoxon Signed-Rank test on paired absolute prediction errors
+    between two regression paradigms evaluated on the same benchmark.
+    
+    Args:
+        errors_model_a (array-like): Absolute errors from Model A (e.g. Solver).
+        errors_model_b (array-like): Absolute errors from Model B (e.g. Iterative).
+        alternative (str): 'two-sided', 'less' (testing if Error_A < Error_B), or 'greater'.
+        
+    Returns:
+        dict: Statistical test results including Wilcoxon statistic, p-value, and hypothesis outcome.
+    """
+    errors_a = np.abs(np.asarray(errors_model_a).flatten())
+    errors_b = np.abs(np.asarray(errors_model_b).flatten())
+    
+    # make sure the paired error vectors have the same length
+    assert len(errors_a) == len(errors_b), "Paired error vectors must have the same length."
+    
+    # Filter out cases where the difference is zero to avoid division by zero errors
+    if np.all(errors_a == errors_b):
+        return {
+            "statistic": 0.0,
+            "p_value": 1.0,
+            "significant_at_0_05": False,
+            "hypothesis_rejected": False,
+            "mean_abs_error_a": float(np.mean(errors_a)),
+            "mean_abs_error_b": float(np.mean(errors_b))
+        }
+        
+    w_stat, p_value = stats.wilcoxon(errors_a, errors_b, alternative=alternative, zero_method='wilcox')
+    is_significant = p_value < 0.05
+    
+    return {
+        "statistic": float(w_stat),
+        "p_value": float(p_value),
+        "significant_at_0_05": bool(is_significant),
+        "hypothesis_rejected": bool(is_significant),
+        "mean_abs_error_a": float(np.mean(errors_a)),
+        "mean_abs_error_b": float(np.mean(errors_b))
+    }
 
 def format_metrics_summary(summary_dict, model_name="Model", dataset_name="ESOL"):
     """
