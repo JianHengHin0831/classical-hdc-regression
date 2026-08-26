@@ -51,33 +51,44 @@ def aggregate_seeded_runs(metrics_list):
     return summary
 
 
-def compute_mann_whitney_u(errors_model_a, errors_model_b, alternative='two-sided'):
-    """
-    Performs non-parametric Mann-Whitney U testing to evaluate whether the prediction 
-    error distributions between two regression paradigms (e.g., Solver-based vs. 
-    Iterative Feedback) differ with statistical significance.
-    
-    Args:
-        errors_model_a (array-like): Residual errors or evaluation metric list from Model A.
-        errors_model_b (array-like): Residual errors or evaluation metric list from Model B.
-        alternative (str): Defines the alternative hypothesis ('two-sided', 'less', 'greater').
-                           Default is 'two-sided'. Use 'less' if testing if Model A error < Model B error.
-                           
-    Returns:
-        dict: Statistical test results including U statistic, p-value, and hypothesis outcome.
-    """
-    errors_a = np.asarray(errors_model_a)
-    errors_b = np.asarray(errors_model_b)
-    
-    u_stat, p_value = stats.mannwhitneyu(errors_a, errors_b, alternative=alternative)
-    is_significant = p_value < 0.05
-    
-    return {
-        "u_statistic": float(u_stat),
-        "p_value": float(p_value),
-        "significant_at_0_05": bool(is_significant),
-        "hypothesis_rejected": bool(is_significant)
-    }
+import numpy as np
+from scipy import stats
+
+
+def compute_mann_whitney_u(
+    errors_model_a, errors_model_b, alternative="two-sided"
+):
+  """Performs Mann-Whitney U test on the absolute prediction error distributions
+
+  between two regression paradigms.
+
+  Args:
+      errors_model_a (array-like): Absolute errors from Model A (e.g. Solver).
+      errors_model_b (array-like): Absolute errors from Model B (e.g.
+        Iterative).
+      alternative (str): 'two-sided', 'less' (testing if Error_A < Error_B), or
+        'greater'.
+
+  Returns:
+      dict: Statistical test results including U statistic, p-value, and
+      hypothesis outcome.
+  """
+  errors_a = np.abs(np.asarray(errors_model_a).flatten())
+  errors_b = np.abs(np.asarray(errors_model_b).flatten())
+
+  u_stat, p_value = stats.mannwhitneyu(
+      errors_a, errors_b, alternative=alternative
+  )
+  is_significant = p_value < 0.05
+
+  return {
+      "u_statistic": float(u_stat),
+      "p_value": float(p_value),
+      "significant_at_0_05": bool(is_significant),
+      "hypothesis_rejected": bool(is_significant),
+      "mean_abs_error_a": float(np.mean(errors_a)),
+      "mean_abs_error_b": float(np.mean(errors_b)),
+  }
 
 
 def format_metrics_summary(summary_dict, model_name="Model", dataset_name="ESOL"):

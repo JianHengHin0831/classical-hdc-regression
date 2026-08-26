@@ -5,6 +5,9 @@ from rdkit import Chem
 import deepchem as dc
 
 
+# Standard drug-like organic atom set supported by classical HDC and graph encoders
+ALLOWED_ATOMS = {"C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "H"}
+
 # Dataset registry containing file paths, SMILES columns, and target properties
 DATASET_CONFIG = {
     "esol": {
@@ -28,11 +31,11 @@ DATASET_CONFIG = {
 def load_and_clean_dataset(dataset_name, data_dir="data"):
     """
     Loads molecular benchmark data by dataset name, cleans invalid chemical 
-    structures using RDKit, and returns sanitized SMILES and target values.
+    structures and filters out molecules with unsupported atom types using RDKit.
     
     Args:
         dataset_name (str): Name of the dataset ('esol', 'freesolv', or 'lipophilicity').
-        data_dir (str): Relative or absolute path to the directory containing dataset CSVs.
+        data_dir (str): Path to the directory containing dataset CSV files.
         
     Returns:
         tuple: (clean_smiles_list, clean_targets_array)
@@ -63,7 +66,6 @@ def load_and_clean_dataset(dataset_name, data_dir="data"):
     clean_smiles = []
     clean_targets = []
     
-    # Filter out invalid molecules and unparsable SMILES strings
     for smi, target in zip(raw_smiles, raw_targets):
         if pd.isna(smi) or pd.isna(target):
             continue
@@ -71,34 +73,32 @@ def load_and_clean_dataset(dataset_name, data_dir="data"):
             smi_str = str(smi).strip()
             mol = Chem.MolFromSmiles(smi_str)
             if mol is not None:
-                # Store sanitized canonical SMILES representation
-                clean_smiles.append(smi_str)
-                clean_targets.append(float(target))
+                # Validate that all atoms belong to the supported drug-like subset
+                atom_symbols = {atom.GetSymbol() for atom in mol.GetAtoms()}
+                if atom_symbols.issubset(ALLOWED_ATOMS):
+                    clean_smiles.append(smi_str)
+                    clean_targets.append(float(target))
         except Exception:
             continue
             
+    print(f"Dataset '{dataset_name.upper()}': {len(clean_smiles)} / {len(raw_smiles)} valid organic molecules retained.")
     return clean_smiles, np.array(clean_targets, dtype=np.float32)
 
 
-def scaffold_split(smiles_list, targets, data_HV=None, frac_train=0.8, frac_valid=0.1, frac_test=0.1):
+def scaffold_split(smiles_list, targets, data_HV=None, frac_train=0.8, frac_valid=0.1, frac_test=0.1, random_state=None):
     """
     Splits molecular data based on two-dimensional Bemis-Murcko scaffolds 
     into training (80%), validation (10%), and testing (10%) subsets.
-    
-    Args:
-        smiles_list (list): Cleaned list of SMILES strings.
-        targets (np.ndarray): Continuous regression target values.
-        data_HV (np.ndarray, optional): Precomputed high-dimensional hypervectors.
-        frac_train (float): Training set fraction (default 0.8).
-        frac_valid (float): Validation set fraction for hyperparameter search (default 0.1).
-        frac_test (float): Test set fraction for final evaluation (default 0.1).
-        
-    Returns:
-        tuple: If data_HV is provided:
-               (X_tr, X_val, X_te, y_tr, y_val, y_te)
-               Otherwise returns:
-               (train_idx, valid_idx, test_idx)
     """
+    if random_state is not None:
+        rng = np.random.RandomState(random_state)
+        indices = np.arange(len(smiles_list))
+        rng.shuffle(indices)
+        smiles_list = [smiles_list[i] for i in indices]
+        targets = targets[indices]
+        if data_HV is not None:
+            data_HV = data_HV[indices]
+            
     dataset = dc.data.NumpyDataset(X=np.array(smiles_list), ids=smiles_list)
     splitter = dc.splits.ScaffoldSplitter()
     

@@ -5,26 +5,28 @@ class CoreAlgebraicHDRegressor:
     """
     Core-Algebraic and Associative Memory-Based HDC Regression Paradigm (Baseline).
     
-    This architecture utilizes symbolic key-value binding and one-shot bundling 
-    into a single global associative memory vector (M), followed by unbinding 
-    and clean-up memory search during inference.
-    
-    Formulation:
-        Training:  M = sum_{i=1}^N ( Z_i (*) L_{k(y_i)} )
-        Inference: v_hat = M (*) Z_query
-                   k_hat = argmax_k sim(v_hat, L_k)
-                   y_hat = dequantize(k_hat)
+    Reference:
+        "Hyperdimensional Computing Regression: Foundations, Algorithms, and Comparative Review"
+        (Salahudeen et al., IEEE Access 2026, Section IV-A1 & Eq. 13-14)
+        
+    Pipeline:
+        1. Target Quantization: y -> Level Hypervector L_k in {-1, +1}^D
+        2. Training (Binding & Bundling): M = sign( sum_i (Z_i * L_{k(y_i)}) )
+        3. Inference (Unbinding): v_hat = M * Z_query
+        4. Readout (Clean-up Memory): k_hat = argmax_k CosSim(v_hat, L_k)
+        5. Target Dequantization: k_hat -> continuous y_hat (bin midpoint)
     """
     
-    def __init__(self, num_levels=100, seed=42):
+    def __init__(self, num_levels=100, binarize_memory=True, seed=42):
         """
-        Initializes the Core-Algebraic associative memory baseline.
-        
         Args:
-            num_levels (int): Number of discrete quantization intervals (K). Default is 100.
+            num_levels (int): Number of discrete quantization bins (K). Default: 100.
+            binarize_memory (bool): If True, applies sign projection to M (strict Core HDC).
+                                   If False, keeps raw accumulated sum in M.
             seed (int): Random seed for reproducible level hypervector generation.
         """
         self.num_levels = int(num_levels)
+        self.binarize_memory = binarize_memory
         self.seed = int(seed)
         self.memory_vector = None
         self.level_codebook = None
@@ -34,8 +36,9 @@ class CoreAlgebraicHDRegressor:
         
     def _generate_continuous_level_codebook(self, dim):
         """
-        Generates K level hypervectors with continuous similarity preservation.
-        Adjacent levels share high cosine similarity, while distant levels approach quasi-orthogonality.
+        Generates K continuous level hypervectors with monotonic similarity decay.
+        Flips disjoint slices of coordinates up to D/2 so that Level 0 and Level K-1 
+        are approximately orthogonal (Cosine Sim ~ 0).
         """
         rng = np.random.RandomState(self.seed)
         
@@ -44,44 +47,48 @@ class CoreAlgebraicHDRegressor:
         level_hvs = np.zeros((self.num_levels, dim), dtype=np.float64)
         level_hvs[0] = base_hv.copy()
         
-        # Number of bits to flip per level transition
-        bits_to_flip_per_step = int(dim / (2 * self.num_levels))
-        curr_hv = base_hv.copy()
+        # Generate a random permutation of indices to flip non-overlapping coordinates
+        permuted_indices = rng.permutation(dim)
+        total_flip_bits = dim // 2  # Flip D/2 bits to reach orthogonality
+        bits_per_step = max(1, total_flip_bits // (self.num_levels - 1))
         
+        curr_hv = base_hv.copy()
         for k in range(1, self.num_levels):
-            flip_indices = rng.choice(dim, size=bits_to_flip_per_step, replace=False)
-            curr_hv[flip_indices] *= -1.0
+            start_idx = (k - 1) * bits_per_step
+            end_idx = min(k * bits_per_step, total_flip_bits)
+            flip_slice = permuted_indices[start_idx:end_idx]
+            
+            curr_hv[flip_slice] *= -1.0
             level_hvs[k] = curr_hv.copy()
             
         return level_hvs
         
-    def _value_to_level_index(self, y):
+    def _value_to_level_indices(self, y):
         """
-        Quantizes continuous target value y into level index k in [0, K-1].
+        Vectorized mapping of continuous target values y into discrete level indices [0, K-1].
+        (Eq. 5 in paper: k(y) = clip( floor(K * (y - y_min)/(y_max - y_min)), 0, K-1 ))
         """
         if self.y_max == self.y_min:
-            return 0
-        normalized = (y - self.y_min) / (self.y_max - self.y_min)
-        k = int(np.clip(normalized * self.num_levels, 0, self.num_levels - 1))
-        return k
+            return np.zeros_like(y, dtype=int)
+            
+        normalized = (y - self.y_min) / (self.y_max - self.y_min + 1e-12)
+        indices = np.floor(normalized * self.num_levels).astype(int)
+        return np.clip(indices, 0, self.num_levels - 1)
         
-    def _level_index_to_value(self, k):
+    def _level_indices_to_values(self, k_indices):
         """
-        Decodes discrete level index k back to continuous interval median scalar.
+        Vectorized decoding of discrete level indices back to bin median scalars.
         """
         interval_width = (self.y_max - self.y_min) / self.num_levels
-        return self.y_min + (k + 0.5) * interval_width
+        return self.y_min + (k_indices + 0.5) * interval_width
         
     def fit(self, Z, y):
         """
-        Executes one-shot key-value binding and bundling into the global memory vector M.
+        One-shot key-value binding and bundling into global associative memory M (Eq. 13).
         
         Args:
-            Z (np.ndarray): Encoded hyperdimensional feature matrix of shape (N, D).
-            y (np.ndarray): Continuous targets vector of shape (N,).
-            
-        Returns:
-            self: Fitted estimator instance.
+            Z (np.ndarray): Encoded hyperdimensional input matrix (N, D), typically bipolar in {-1, 1}.
+            y (np.ndarray): Target continuous values (N,).
         """
         Z = np.asarray(Z, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).flatten()
@@ -91,59 +98,60 @@ class CoreAlgebraicHDRegressor:
         self.y_min = float(np.min(y))
         self.y_max = float(np.max(y))
         
-        # Generate correlated continuous level codebook L
+        # 1. Generate continuous level codebook
         self.level_codebook = self._generate_continuous_level_codebook(dim)
         
-        # Initialize single global memory hypervector M
-        self.memory_vector = np.zeros(dim, dtype=np.float64)
+        # 2. Discretize continuous targets into level indices
+        target_indices = self._value_to_level_indices(y)
+        target_hvs = self.level_codebook[target_indices]  # Shape: (N, D)
         
-        # One-shot key-value binding and superposition
-        for i in range(num_samples):
-            level_idx = self._value_to_level_index(y[i])
-            level_hv = self.level_codebook[level_idx]
-            
-            # Binding operation (Hadamard / element-wise product for bipolar vectors)
-            bound_hv = Z[i] * level_hv
-            
-            # Bundling operation (vector addition)
-            self.memory_vector += bound_hv
+        # 3. Binding (element-wise product for bipolar hypervectors)
+        bound_hvs = Z * target_hvs  # Shape: (N, D)
+        
+        # 4. Bundling (Superposition / Vector sum)
+        accumulated_memory = np.sum(bound_hvs, axis=0)  # Shape: (D,)
+        
+        # 5. Optional majority / sign projection (as described in Section III-F & IV-A1)
+        if self.binarize_memory:
+            # Replace 0 with +1 to prevent zero coordinates
+            signed_memory = np.sign(accumulated_memory)
+            signed_memory[signed_memory == 0] = 1.0
+            self.memory_vector = signed_memory
+        else:
+            self.memory_vector = accumulated_memory
             
         return self
         
     def predict(self, Z):
         """
-        Decodes continuous targets via unbinding and clean-up memory nearest neighbor matching.
+        Vectorized inference via Unbinding and Cosine Clean-Up Memory matching (Eq. 14 & 6).
         
         Args:
-            Z (np.ndarray): Query hyperdimensional matrix of shape (M, D).
+            Z (np.ndarray): Query hyperdimensional matrix (M, D).
             
         Returns:
-            np.ndarray: Predicted continuous values of shape (M,).
+            np.ndarray: Predicted continuous values (M,).
         """
         if self.memory_vector is None:
             raise ValueError("The model has not been fitted yet. Please call 'fit' first.")
             
         Z = np.asarray(Z, dtype=np.float64)
-        num_queries = Z.shape[0]
-        y_preds = np.zeros(num_queries, dtype=np.float64)
         
-        # Pre-normalize level codebook for fast cosine similarity
-        codebook_norms = np.linalg.norm(self.level_codebook, axis=1, keepdims=True) + 1e-8
-        normed_codebook = self.level_codebook / codebook_norms
+        # 1. Unbinding: v_hat = M (*) query_hv (Shape: M, D)
+        unbound_hvs = Z * self.memory_vector
         
-        for i in range(num_queries):
-            query_hv = Z[i]
-            
-            # Unbinding operation from global memory: v_hat = M (*) query_hv
-            unbound_hv = self.memory_vector * query_hv
-            unbound_norm = np.linalg.norm(unbound_hv) + 1e-8
-            normed_unbound = unbound_hv / unbound_norm
-            
-            # Clean-up memory search: compute cosine similarity against all levels in codebook
-            similarities = np.dot(normed_codebook, normed_unbound)
-            best_level_idx = int(np.argmax(similarities))
-            
-            # Decode level index to continuous scalar
-            y_preds[i] = self._level_index_to_value(best_level_idx)
-            
+        # 2. Normalize unbound vectors & level codebook for Cosine Similarity
+        unbound_norms = np.linalg.norm(unbound_hvs, axis=1, keepdims=True) + 1e-12
+        normed_unbound = unbound_hvs / unbound_norms  # Shape: (M, D)
+        
+        codebook_norms = np.linalg.norm(self.level_codebook, axis=1, keepdims=True) + 1e-12
+        normed_codebook = self.level_codebook / codebook_norms  # Shape: (K, D)
+        
+        # 3. Clean-up memory search (Cosine similarity matrix: M x K)
+        cosine_sims = np.dot(normed_unbound, normed_codebook.T)
+        best_level_indices = np.argmax(cosine_sims, axis=1)  # Shape: (M,)
+        
+        # 4. Decode discrete level indices back to continuous targets
+        y_preds = self._level_indices_to_values(best_level_indices)
+        
         return y_preds

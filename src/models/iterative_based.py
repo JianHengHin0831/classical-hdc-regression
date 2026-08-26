@@ -1,117 +1,116 @@
 import numpy as np
-from sklearn.linear_model import SGDRegressor
+from scipy.special import softmax
 
 
 class IterativeFeedbackHDRegressor:
     """
-    Iterative Feedback-Driven HDC Regression Paradigm.
+    Multi-Cluster Iterative Feedback HDC Regressor.
     
-    This architecture maintains a global real-valued weight hypervector (M) 
-    and iteratively refines it across multiple retraining epochs using the 
-    Delta rule heuristic:
-        M <- M + alpha * (y - y_hat) * S
-        
-    Mathematical formulation:
-        Inference: y_hat = M^T * S
-        Loss: L(M) = 1/2 * (y - M^T * S)^2 + lambda * ||M||_2^2
+    Mitigates the 'Isotropy Trap' using K-cluster hypervector models 
+    weighted by cosine similarity Softmax confidence, updated iteratively 
+    via the Delta rule.
     """
     
-    def __init__(self, learning_rate=0.005, epochs=100, l2_reg=1.0, random_state=42):
+    def __init__(self, num_models=4, learning_rate=0.005, cluster_lr=0.05, epochs=100):
         """
-        Initializes the iterative feedback HDC regressor.
+        Initializes the multi-cluster iterative HDC regressor.
         
         Args:
-            learning_rate (float): Step size (alpha) for the Delta rule weight updates.
-            epochs (int): Number of multi-epoch retraining iterations to mitigate order bias.
-            l2_reg (float): Regularization parameter (penalty coefficient) to prevent overfitting.
-            random_state (int): Seed for shuffling reproducibility.
+            num_models (int): Number of sub-model clusters (K) to partition hyperspace.
+            learning_rate (float): Step size for Delta rule weight updates.
+            cluster_lr (float): Step size for pulling cluster anchors toward samples.
+            epochs (int): Number of retraining epochs over the training dataset.
         """
+        self.num_models = int(num_models)
         self.learning_rate = float(learning_rate)
+        self.cluster_lr = float(cluster_lr)
         self.epochs = int(epochs)
-        self.l2_reg = float(l2_reg)
-        self.random_state = int(random_state)
+        self.models = None
+        self.clusters = None
         
-        # SGDRegressor directly implements the Delta rule with stochastic updates
-        self.model = SGDRegressor(
-            loss='squared_error',
-            penalty='l2',
-            alpha=self.l2_reg,
-            max_iter=self.epochs,
-            tol=1e-4,
-            learning_rate='adaptive',
-            eta0=self.learning_rate,
-            early_stopping=False,
-            shuffle=True,
-            random_state=self.random_state
-        )
-        
-    def fit(self, Z, y):
+    def fit(self, X, y):
         """
-        Fits the weight hypervector using iterative error feedback.
+        Fits the multi-cluster models using iterative error feedback.
         
         Args:
-            Z (np.ndarray): High-dimensional encoded feature matrix of shape (N, D).
-            y (np.ndarray): Continuous target values vector of shape (N,).
+            X (np.ndarray): L2-normalized feature matrix of shape (N, D).
+            y (np.ndarray): Standardized continuous targets vector of shape (N,).
             
         Returns:
             self: Fitted estimator instance.
         """
-        Z = np.asarray(Z, dtype=np.float64)
+        X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).flatten()
         
-        self.model.fit(Z, y)
+        num_samples, dim = X.shape
+        self.models = np.zeros((self.num_models, dim), dtype=np.float64)
+        
+        # Initialize cluster anchors from random heterogeneous training samples
+        if self.num_models > 1:
+            self.clusters = np.random.choice([-1.0, 1.0], size=(self.num_models, dim))
+        else:
+            self.clusters = np.zeros((1, dim), dtype=np.float64)
+            
+        for epoch in range(self.epochs):
+            # Shuffle each epoch to eliminate order bias
+            perm = np.random.permutation(num_samples)
+            X_shuffled = X[perm]
+            y_shuffled = y[perm]
+            
+            for i in range(num_samples):
+                sample = X_shuffled[i]
+                target = y_shuffled[i]
+                
+                if self.num_models > 1:
+                    # 1. Cosine similarity converted to confidence weights via Softmax
+                    cluster_norms = np.linalg.norm(self.clusters, axis=1) * np.linalg.norm(sample) + 1e-8
+                    sims = np.dot(self.clusters, sample) / cluster_norms
+                    sims_norm = (sims + 1.0) / 2.0
+                    weights = sims_norm / (np.sum(sims_norm) + 1e-8)
+                    
+                    # 2. Weighted ensemble prediction
+                    preds = np.dot(self.models, sample)
+                    y_pred = np.sum(weights * preds)
+                    
+                    # 3. Delta rule error feedback update
+                    error = target - y_pred
+                    for k in range(self.num_models):
+                        self.models[k] += self.learning_rate * error * weights[k] * sample
+                        
+                    # 4. Update closest cluster anchor
+                    best_k = np.argmax(sims)
+                    self.clusters[best_k] += self.cluster_lr * (1.0 - weights[best_k]) * sample
+                else:
+                    y_pred = np.dot(self.models[0], sample)
+                    error = target - y_pred
+                    self.models[0] += self.learning_rate * error * sample
+                    
         return self
         
-    def predict(self, Z):
+    def predict(self, X):
         """
-        Predicts continuous values using inner product with the converged model hypervector.
+        Predicts continuous values for query hypervectors.
         
         Args:
-            Z (np.ndarray): Query high-dimensional encoded matrix of shape (M, D).
+            X (np.ndarray): Query hyperdimensional matrix of shape (M, D).
             
         Returns:
-            np.ndarray: Continuous predictions vector of shape (M,).
+            np.ndarray: Predicted continuous values of shape (M,).
         """
-        Z = np.asarray(Z, dtype=np.float64)
-        return self.model.predict(Z)
+        X = np.asarray(X, dtype=np.float64)
+        num_queries = X.shape[0]
+        preds_out = np.zeros(num_queries, dtype=np.float64)
         
-    def tune_learning_rate(self, Z_train, y_train, Z_val, y_val, lr_candidates=None):
-        """
-        Tunes the learning rate (alpha) on the validation subset.
-        
-        Args:
-            Z_train (np.ndarray): Training hypervectors.
-            y_train (np.ndarray): Training targets.
-            Z_val (np.ndarray): Validation hypervectors.
-            y_val (np.ndarray): Validation targets.
-            lr_candidates (list, optional): Candidate learning rates to evaluate.
-            
-        Returns:
-            float: Optimal learning rate producing minimum validation RMSE.
-        """
-        if lr_candidates is None:
-            lr_candidates = [1e-4, 5e-4, 1e-3, 5e-3, 1e-2]
-            
-        best_lr = lr_candidates[0]
-        min_val_rmse = float('inf')
-        
-        for lr in lr_candidates:
-            regressor = IterativeFeedbackHDRegressor(
-                learning_rate=lr,
-                epochs=self.epochs,
-                l2_reg=self.l2_reg,
-                random_state=self.random_state
-            )
-            regressor.fit(Z_train, y_train)
-            val_preds = regressor.predict(Z_val)
-            val_rmse = np.sqrt(np.mean((y_val - val_preds) ** 2))
-            
-            if val_rmse < min_val_rmse:
-                min_val_rmse = val_rmse
-                best_lr = lr
+        for i in range(num_queries):
+            sample = X[i]
+            if self.num_models > 1:
+                cluster_norms = np.linalg.norm(self.clusters, axis=1) * np.linalg.norm(sample) + 1e-8
+                sims = np.dot(self.clusters, sample) / cluster_norms
+                sims_norm = (sims + 1.0) / 2.0
+                weights = sims_norm / (np.sum(sims_norm) + 1e-8)
+                preds = np.dot(self.models, sample)
+                preds_out[i] = np.sum(weights * preds)
+            else:
+                preds_out[i] = np.dot(self.models[0], sample)
                 
-        # Re-initialize and refit with the best learning rate
-        self.learning_rate = best_lr
-        self.model.set_params(eta0=best_lr)
-        self.fit(Z_train, y_train)
-        return best_lr
+        return preds_out
