@@ -5,3 +5,6 @@ scipy
 rdkit
 deepchem
 tqdm
+matplotlib
+seaborn
+pyyaml
