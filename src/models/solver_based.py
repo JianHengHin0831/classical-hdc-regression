@@ -67,8 +67,7 @@ class ClosedFormSolverHDRegressor:
   ):
     """Tunes regularization parameter lambda (alpha) using validation set or K-fold CV.
 
-    Matches the tuning grid specified in Table 7 of the paper:
-    [10^-4, 10^-3, 10^-2, 10^-1, 1, 10, 100].
+    Matches the tuning grid specified in Table 7 of the paper
     """
     if lambda_candidates is None:
       lambda_candidates = np.logspace(-1, 6, 50)
