@@ -24,7 +24,7 @@ The project follows a two-stage controlled experimental design:
 - **Phase 1: Decoder Benchmarking (Current Milestone)**
   - Fixed molecular frontend using classical 1D SMILES N-gram encoding (`MoleHDSMILESEncoder`).
   - Strict Bemis-Murcko Scaffold Splitting (80% Train / 10% Validation / 10% Test) to evaluate Out-of-Distribution (OOD) chemical generalization.
-  - Systematic grid sweeps across hypervector dimensionality ($D \in [64, 10000]$), continuous regularization coefficients ($\lambda$), learning rates ($\alpha$), and cluster anchor configurations ($K$).
+  - Systematic grid sweeps across hypervector dimensionality ($D \in [64, 4000]$), continuous regularization coefficients ($\lambda$), learning rates ($\alpha$), and cluster anchor configurations ($K$).
   - Statistical hypothesis verification using paired non-parametric testing (Wilcoxon Signed-Rank Test) on sample-level residual distributions.
 
 - **Phase 2: Advanced Graph Encoder Integration (Upcoming Milestone)**
