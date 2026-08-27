@@ -75,7 +75,7 @@ def run_phase1_model(model_key, smiles_list, targets, data_HV, iterations):
         seed = 42 + run_idx * 100
         np.random.seed(seed)
         
-        # 1. Fixed Phase 1 partitioning: 80/10/10 Scaffold Split
+        # 1. Phase 1 partitioning: 80/10/10 Scaffold Split
         X_tr, X_val, X_te, y_tr, y_val, y_te = scaffold_split(
             smiles_list, targets, data_HV=data_HV, 
             frac_train=0.8, frac_valid=0.1, frac_test=0.1,

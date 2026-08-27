@@ -11,7 +11,6 @@ from sklearn.preprocessing import StandardScaler, normalize
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 from datetime import datetime
 
-# Add project root to sys.path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.utils.dataset import load_and_clean_dataset, scaffold_split
@@ -22,7 +21,7 @@ from src.models.solver_based import ClosedFormSolverHDRegressor
 
 
 # =====================================================================
-# 1. Global Plotting Style (IEEE / ACM Publication Standard)
+# 1. Global Plotting Style
 # =====================================================================
 sns.set_theme(style="whitegrid", context="paper")
 plt.rcParams.update({
@@ -122,7 +121,7 @@ def run_experiment_phase1(config, data_dir):
                 val_rmse = np.sqrt(mean_squared_error(y_val_arr, y_pred_val))
                 val_mae = mean_absolute_error(y_val_arr, y_pred_val)
 
-                # Independent test evaluation (for unbiased capacity assessment)
+                # Independent test evaluation 
                 y_pred_te_s = model.predict(X_te_scaled)
                 y_pred_te = y_scaler.inverse_transform(y_pred_te_s.reshape(-1, 1)).flatten()
                 test_r2 = r2_score(y_te_arr, y_pred_te)
@@ -217,7 +216,7 @@ def run_experiment_phase1(config, data_dir):
 
 
 # =====================================================================
-# 4. Publication-Quality Plotting Functions
+# 4. Plotting Functions
 # =====================================================================
 def plot_fig1_paradigm_comparison(df, out_dir):
     """Figure 1: Maximum validation R2 and minimum RMSE across three paradigms."""
