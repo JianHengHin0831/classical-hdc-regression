@@ -51,10 +51,6 @@ def aggregate_seeded_runs(metrics_list):
     return summary
 
 
-import numpy as np
-from scipy import stats
-
-
 def compute_wilcoxon_signed_rank(errors_model_a, errors_model_b, alternative="two-sided"):
     """
     Performs Wilcoxon Signed-Rank test on paired absolute prediction errors

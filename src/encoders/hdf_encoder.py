@@ -1,8 +1,5 @@
 import numpy as np
-import pandas as pd
 from typing import Union, Sequence
-from sklearn.preprocessing import normalize as sk_normalize
-
 # Optional module-level import check
 try:
     from hyper_fingerprints import Encoder as BaseEncoder

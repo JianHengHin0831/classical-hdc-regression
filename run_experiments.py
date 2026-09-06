@@ -1,3 +1,4 @@
+
 import os
 import time
 import json
@@ -16,9 +17,22 @@ from src.utils.metrics import (
 )
 from src.encoders.smiles_encoder import MoleHDSMILESEncoder
 from src.encoders.hdf_encoder import HDFEncoder
+from src.encoders.advanced_encoder import AdvancedGraphEncoder
 from src.models.core_algebraic import CoreAlgebraicHDRegressor
 from src.models.iterative_based import IterativeFeedbackHDRegressor
 from src.models.solver_based import ClosedFormSolverHDRegressor
+
+
+class NpEncoder(json.JSONEncoder):
+    """Custom JSON encoder to prevent NumPy serialization errors."""
+    def default(self, obj):
+        if isinstance(obj, (np.integer, np.floating)):
+            return obj.item()
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        if isinstance(obj, (np.bool_, bool)):
+            return bool(obj)
+        return super().default(obj)
 
 
 def parse_args():
@@ -33,12 +47,13 @@ def parse_args():
     
     # Representation / Encoder arguments
     parser.add_argument(
-        "--encoder", type=str, default="smiles", choices=["smiles", "hdf"],
-        help="Molecular representation encoder: 'smiles' for Phase 1 baseline, 'hdf' for Phase 2 enhancement."
+        "--encoder", type=str, default="smiles", choices=["smiles", "hdf", "advanced"],
+        help="Molecular representation encoder: 'smiles' for Phase 1 baseline, 'hdf' for package wrapper, 'advanced' for scratch HDF encoder."
     )
     parser.add_argument("--dim", type=int, default=512, help="Hypervector dimensionality (D).")
     parser.add_argument("--gramsize", type=int, default=3, help="N-gram window size for 1D SMILES encoder.")
-    parser.add_argument("--depth", type=int, default=3, help="Message passing depth (L hops) for HDF encoder.")
+    parser.add_argument("--depth", type=int, default=3, help="Message passing depth (L hops) for graph encoders.")
+    parser.add_argument("--sigma", type=float, default=1.0, help="Continuous attribute step scale / bandwidth (sigma) for FPE.")
     
     # Evaluation arguments
     parser.add_argument("--iterations", type=int, default=5, help="Number of seeded cross-validation runs.")
@@ -46,7 +61,7 @@ def parse_args():
         "--model", type=str, default="all", choices=["all", "core_algebraic", "iterative", "solver"],
         help="Regression model paradigm to evaluate."
     )
-    parser.add_argument("--output_dir", type=str, default="outputs")
+    parser.add_argument("--output_dir", type=str, default="outputs/experiments")
     return parser.parse_args()
 
 
@@ -70,7 +85,7 @@ def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, s
         else:
             # Standard 80/10/10 random split
             X_temp, X_te, y_temp, y_te = train_test_split(data_HV, targets, test_size=0.10, random_state=seed)
-            X_tr, X_val, y_tr, y_val = train_test_split(X_temp, y_temp, test_size=0.1111, random_state=seed) # 0.9 * 0.1111 ~ 0.10
+            X_tr, X_val, y_tr, y_val = train_test_split(X_temp, y_temp, test_size=0.1111, random_state=seed)
         
         # 2. Target Standardization (Z-score scaling)
         y_scaler = StandardScaler()
@@ -150,6 +165,15 @@ def main():
     elif args.encoder == "hdf":
         encoder = HDFEncoder(dim=args.dim, depth=args.depth, seed=42)
         data_HV = encoder.encode(smiles_list)
+    elif args.encoder == "advanced":
+        encoder = AdvancedGraphEncoder(
+            dim=args.dim,
+            depth=args.depth,
+            sigma=args.sigma,
+            seed=42,
+            use_global_attributes=True
+        )
+        data_HV = encoder.encode(smiles_list)
         
     print(f"Encoding complete. Hypervector matrix shape: {data_HV.shape}\n")
     
@@ -175,7 +199,7 @@ def main():
         print("STATISTICAL HYPOTHESIS TESTING (RO3: Wilcoxon Signed-Rank Test)")
         print("---------------------------------------------------------------")
         test_result = compute_wilcoxon_signed_rank(
-            errors_dict["solver"], errors_dict["iterative"], alternative="less"
+            errors_dict["solver"], errors_dict["iterative"], alternative="two-sided"
         )
         print(f"Wilcoxon Statistic      : {test_result['statistic']:.4f}")
         print(f"Asymptotic p-value      : {test_result['p_value']:.4e}")
@@ -188,9 +212,10 @@ def main():
     output_filename = f"results_{args.dataset}_{args.encoder}_{args.split_type}_{args.dim}dim_{int(time.time())}.json"
     output_path = os.path.join(args.output_dir, output_filename)
     with open(output_path, "w") as f:
-        json.dump(results_dict, f, indent=4)
+        json.dump(results_dict, f, indent=4, cls=NpEncoder)
     print(f"Results successfully saved to: {output_path}")
 
 
 if __name__ == "__main__":
     main()
+   

@@ -1,3 +1,4 @@
+
 # =====================================================================
 # Hyperparameter Grid Search Configuration (Phases 1 & 2)
 # =====================================================================
@@ -7,37 +8,50 @@ experiment:
   datasets: ["esol", "freesolv", "lipophilicity"]
   validation_seed: 42
 
-# 2. Global Hyperparameters (Hypervector Dimension D)
-global_hyperparams:
-  dim: [64, 128, 256, 512, 1000, 2000, 4000]
+# =====================================================================
+# PHASE 1: Decoder Exploration Space
+# =====================================================================
+phase1:
+  global_hyperparams:
+    dim: [64, 128, 256, 512, 1000, 2000, 4000]
+  decoders:
+    core_algebraic:
+      num_levels: [10, 20, 50, 100]
+    iterative_based:
+      epochs: [100, 200]
+      learning_rate: [0.005, 0.01, 0.05]
+      num_models: [1, 2, 4, 8]
+    solver_based:
+      l2_reg:
+        log_space: True
+        min_exp: -1
+        max_exp: 6
+        num_steps: 50
 
-# 3. Phase 1: Decoder Hyperparameter Search Space
-decoders:
-  # 3.1 Baseline: Core-Algebraic HD Regressor
-  core_algebraic:
-    num_levels: [10, 20, 50, 100]      # Target Discretisation Levels (K)
+# =====================================================================
+# PHASE 2: Encoder Enhancement Space
+# =====================================================================
+phase2:
+  global_hyperparams:
+    dim: [1000, 2000,3000,4000]
+  decoders:
+    iterative_based:
+      epochs: [100]
+      learning_rate: [0.01, 0.05]
+      num_models: [2, 4]
+    solver_based:
+      l2_reg:
+        log_space: True
+        min_exp: -1
+        max_exp: 6
+        num_steps: 50
+  encoders:
+    smiles_1d:
+      gramsize: [3]
+    advanced_hdf:
+      message_passing_depth: [2, 3, 4]
+      fpe_step_scale: [0.0, 1.0, 2.0, 5.0, 10.0]
+      use_bond_types: [true, false]
+      use_chirality: [true, false]
 
-  # 3.2 Iterative Feedback HD Regressor (RegHD-style)
-  iterative_based:
-    epochs: [100, 200]
-    learning_rate: [0.005, 0.01, 0.05]
-    num_models: [1, 4]                 # Number of cluster sub-models
 
-  # 3.3 Closed-form Solver HD Regressor (FLASH-style)
-  solver_based:
-    l2_reg:
-      log_space: True
-      min_exp: -1                      # 10^-1
-      max_exp: 6                       # 10^6
-      num_steps: 50                    # 50 log-spaced values
-
-# 4. Phase 2: Encoder Hyperparameter Search Space
-encoders:
-  # 4.1 1D SMILES Encoder
-  smiles_1d:
-    gramsize: [1, 2, 3]
-
-  # 4.2 Graph Encoder (HDF)
-  advanced_hdf:
-    message_passing_depth: [1, 2, 3, 4]        # Message Passing Depth (L)
-    fpe_step_scale: [0.1, 0.5, 1.0, 5.0, 10.0] # FPE Bandwidth (sigma)

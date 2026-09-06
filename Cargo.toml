@@ -1,0 +1,18 @@
+[package]
+name = "advanced_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "advanced_core"
+crate-type = ["cdylib"]
+path = "src/encoders/lib.rs"
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }
+numpy = "0.22"
+ndarray = { version = "0.16", features = ["rayon"] }
+num-complex = "0.4"
+rayon = "1.8"
+realfft = "3.3"
+purr = "0.9"

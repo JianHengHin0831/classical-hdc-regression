@@ -1,0 +1,75 @@
+esol:
+  closed_form_solver:
+    dim: 4000
+    val_r2: 0.64114335003671
+    val_rmse: 1.1467252167770363
+    test_r2: 0.6201844670655403
+    test_rmse: 1.3291065945458616
+    l2_reg: 0.13894954943731375
+  core_algebraic:
+    dim: 64
+    val_r2: -4.541529939462093
+    val_rmse: 4.50623364225643
+    test_r2: -4.7073827936646655
+    test_rmse: 5.15219097806912
+    num_levels: 10
+  iterative_feedback:
+    dim: 4000
+    val_r2: 0.6353319997360231
+    val_rmse: 1.1559730024720198
+    test_r2: 0.6303774140587719
+    test_rmse: 1.3111509758923086
+    num_models: 2
+    learning_rate: 0.05
+    cluster_lr: 0.5
+    epochs: 200
+freesolv:
+  closed_form_solver:
+    dim: 128
+    val_r2: 0.211742266953709
+    val_rmse: 4.693661109229476
+    test_r2: 0.3995058397207282
+    test_rmse: 3.6361717654015737
+    l2_reg: 0.13894954943731375
+  core_algebraic:
+    dim: 256
+    val_r2: -2.7734566360840898
+    val_rmse: 10.26945251977065
+    test_r2: -2.897113177893825
+    test_rmse: 9.263209905641176
+    num_levels: 10
+  iterative_feedback:
+    dim: 128
+    val_r2: 0.2847681240412857
+    val_rmse: 4.4709626345686795
+    test_r2: 0.3789289288835759
+    test_rmse: 3.6979466933561205
+    num_models: 4
+    learning_rate: 0.05
+    cluster_lr: 0.5
+    epochs: 200
+lipophilicity:
+  closed_form_solver:
+    dim: 1000
+    val_r2: 0.28028861261344074
+    val_rmse: 0.9687657494198263
+    test_r2: 0.31545056747469424
+    test_rmse: 1.0106506484358777
+    l2_reg: 1.0
+  core_algebraic:
+    dim: 1000
+    val_r2: -2.257549751243577
+    val_rmse: 2.0610338162766686
+    test_r2: -1.8276967560678408
+    test_rmse: 2.054069189809611
+    num_levels: 10
+  iterative_feedback:
+    dim: 128
+    val_r2: 0.32922279614994787
+    val_rmse: 0.93525219531218
+    test_r2: 0.2379173859576743
+    test_rmse: 1.0663497673158828
+    num_models: 4
+    learning_rate: 0.05
+    cluster_lr: 0.5
+    epochs: 100

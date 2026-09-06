@@ -1,0 +1,60 @@
+esol:
+  best_advanced_hdf:
+    dim: 2000
+    depth: 4
+    sigma: 5.0
+    use_bond_types: true
+    use_chirality: true
+    decoder_model: Closed-Form Solver
+    val_r2: 0.6868746796335263
+    val_rmse: 1.0711689058003293
+    test_r2: 0.689945523858607
+    test_rmse: 1.200860209522635
+    l2_reg: 0.517947467923121
+  best_smiles_1d:
+    dim: 3000
+    gramsize: 3
+    decoder_model: Closed-Form Solver
+    val_r2: 0.6388398329917284
+    test_r2: 0.6138359482702297
+    test_rmse: 1.3401683994778866
+freesolv:
+  best_advanced_hdf:
+    dim: 2000
+    depth: 2
+    sigma: 2.0
+    use_bond_types: false
+    use_chirality: false
+    decoder_model: Closed-Form Solver
+    val_r2: 0.5617088055627866
+    val_rmse: 3.499926969180497
+    test_r2: 0.7017729270161065
+    test_rmse: 2.5624979646035446
+    l2_reg: 0.1
+  best_smiles_1d:
+    dim: 3000
+    gramsize: 3
+    decoder_model: Closed-Form Solver
+    val_r2: 0.22629144157347236
+    test_r2: 0.4792097397138303
+    test_rmse: 3.3862687506437372
+lipophilicity:
+  best_advanced_hdf:
+    dim: 4000
+    depth: 4
+    sigma: 5.0
+    use_bond_types: false
+    use_chirality: false
+    decoder_model: Closed-Form Solver
+    val_r2: 0.6155379864633683
+    val_rmse: 0.7080538799441219
+    test_r2: 0.5291902641431229
+    test_rmse: 0.8381492661557669
+    l2_reg: 0.13894954943731375
+  best_smiles_1d:
+    dim: 3000
+    gramsize: 3
+    decoder_model: Closed-Form Solver
+    val_r2: 0.27731811035564047
+    test_r2: 0.29774240755079684
+    test_rmse: 1.0236391163140681

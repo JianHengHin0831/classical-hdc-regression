@@ -26,7 +26,7 @@ def data_tokenize_characterwise(X, num_tokens=1500):
 
     if len(set(scopus)) < num_tokens:
         num_tokens = len(set(scopus))
-
+ 
     token_counter = Counter(scopus).most_common(num_tokens)
     dict_map = {x[0]: i for i, x in enumerate(token_counter)}
 
