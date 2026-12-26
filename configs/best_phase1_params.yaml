@@ -1,75 +1,75 @@
 esol:
   closed_form_solver:
     dim: 4000
-    val_r2: 0.64114335003671
-    val_rmse: 1.1467252167770363
-    test_r2: 0.6201844670655403
-    test_rmse: 1.3291065945458616
-    l2_reg: 0.13894954943731375
+    val_r2: 0.6264362505576722
+    val_rmse: 1.1699875124915895
+    test_r2: 0.5477969234590925
+    test_rmse: 1.4502410980805958
+    l2_reg: 0.372759372031494
   core_algebraic:
-    dim: 64
-    val_r2: -4.541529939462093
-    val_rmse: 4.50623364225643
-    test_r2: -4.7073827936646655
-    test_rmse: 5.15219097806912
-    num_levels: 10
+    dim: 4000
+    val_r2: 0.13354893840990845
+    val_rmse: 1.7818489385088732
+    test_r2: -0.01929408603330951
+    test_rmse: 2.1773247244680003
+    num_levels: 100
   iterative_feedback:
     dim: 4000
-    val_r2: 0.6353319997360231
-    val_rmse: 1.1559730024720198
-    test_r2: 0.6303774140587719
-    test_rmse: 1.3111509758923086
-    num_models: 2
-    learning_rate: 0.05
-    cluster_lr: 0.5
+    val_r2: 0.6748272435168609
+    val_rmse: 1.0915809298594834
+    test_r2: 0.6587278664351686
+    test_rmse: 1.2598645785171043
+    num_models: 4
+    learning_rate: 0.04
+    cluster_lr: 0.4
     epochs: 200
 freesolv:
   closed_form_solver:
-    dim: 128
-    val_r2: 0.211742266953709
-    val_rmse: 4.693661109229476
-    test_r2: 0.3995058397207282
-    test_rmse: 3.6361717654015737
-    l2_reg: 0.13894954943731375
+    dim: 512
+    val_r2: 0.20820540572597224
+    val_rmse: 4.7041793999163115
+    test_r2: 0.4761699186446372
+    test_rmse: 3.396137093720395
+    l2_reg: 0.372759372031494
   core_algebraic:
-    dim: 256
-    val_r2: -2.7734566360840898
-    val_rmse: 10.26945251977065
-    test_r2: -2.897113177893825
-    test_rmse: 9.263209905641176
+    dim: 64
+    val_r2: 0.1726617229791464
+    val_rmse: 4.80860571575988
+    test_r2: -0.9801341368802601
+    test_rmse: 6.602939249302519
     num_levels: 10
   iterative_feedback:
-    dim: 128
-    val_r2: 0.2847681240412857
-    val_rmse: 4.4709626345686795
-    test_r2: 0.3789289288835759
-    test_rmse: 3.6979466933561205
+    dim: 512
+    val_r2: 0.44814509249202217
+    val_rmse: 3.927263705955119
+    test_r2: 0.5735692298500522
+    test_rmse: 3.0641799283278495
     num_models: 4
-    learning_rate: 0.05
-    cluster_lr: 0.5
+    learning_rate: 0.02
+    cluster_lr: 0.2
     epochs: 200
 lipophilicity:
   closed_form_solver:
-    dim: 1000
-    val_r2: 0.28028861261344074
-    val_rmse: 0.9687657494198263
-    test_r2: 0.31545056747469424
-    test_rmse: 1.0106506484358777
-    l2_reg: 1.0
+    dim: 2000
+    val_r2: 0.2847723783484416
+    val_rmse: 0.9657433537817619
+    test_r2: 0.2979437113451179
+    test_rmse: 1.0234923915156942
+    l2_reg: 0.7196856730011519
   core_algebraic:
-    dim: 1000
-    val_r2: -2.257549751243577
-    val_rmse: 2.0610338162766686
-    test_r2: -1.8276967560678408
-    test_rmse: 2.054069189809611
-    num_levels: 10
+    dim: 512
+    val_r2: 0.0710497049198211
+    val_rmse: 1.1006160136572538
+    test_r2: -0.0005904209745828393
+    test_rmse: 1.2218751208837408
+    num_levels: 20
   iterative_feedback:
-    dim: 128
-    val_r2: 0.32922279614994787
-    val_rmse: 0.93525219531218
-    test_r2: 0.2379173859576743
-    test_rmse: 1.0663497673158828
-    num_models: 4
-    learning_rate: 0.05
-    cluster_lr: 0.5
-    epochs: 100
+    dim: 2000
+    val_r2: 0.31620184209863467
+    val_rmse: 0.944286002723744
+    test_r2: 0.2768481382528474
+    test_rmse: 1.0387556664799156
+    num_models: 8
+    learning_rate: 0.02
+    cluster_lr: 0.2
+    epochs: 200

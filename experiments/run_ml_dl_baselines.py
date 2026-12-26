@@ -61,7 +61,7 @@ def parse_args():
                         help="Baselines to train and evaluate.")
     parser.add_argument("--data_dir", type=str, default="data",
                         help="Directory containing benchmark datasets.")
-    parser.add_argument("--iterations", type=int, default=5,
+    parser.add_argument("--iterations", type=int, default=10,
                         help="Number of independent seeded runs (n >= 5).")
     parser.add_argument("--output_dir", type=str, default="outputs",
                         help="Root directory for saving outputs.")
@@ -265,23 +265,26 @@ def plot_baseline_evaluations(df_summary: pd.DataFrame, last_runs: Dict[str, Any
     )
 
     # -------------------------------------------------------------
-    # Figure 4: Parity Scatter Plots on First Dataset
+    # Figure 4a-4c: Parity Scatter Plots on All Datasets
     # -------------------------------------------------------------
-    first_d = df_summary["Dataset"].unique()[0].lower()
-    if first_d in last_runs:
-        models = list(last_runs[first_d].keys())
+    for dataset_key in df_summary["Dataset"].unique():
+        d_key = str(dataset_key).lower()
+        if d_key not in last_runs:
+            continue
+
+        models = list(last_runs[d_key].keys())
         panels = []
         for m in models:
             panels.append({
-                "y_true": last_runs[first_d][m]["y_true"],
-                "y_pred": last_runs[first_d][m]["y_pred"],
+                "y_true": last_runs[d_key][m]["y_true"],
+                "y_pred": last_runs[d_key][m]["y_pred"],
                 "title": m.upper(),
             })
 
         plot_parity_panels(
             panels,
-            suptitle=f"Parity Plots: Generalization Fit on {first_d.upper()} Test Partition",
-            output_path=os.path.join(fig_dir, "fig4_baseline_parity_plots"),
+            suptitle=f"Parity Plots: Generalization Fit on {d_key.upper()} Test Partition",
+            output_path=os.path.join(fig_dir, f"fig4_baseline_parity_plots_{d_key}"),
             figsize_per_panel=(5.5, 5),
             point_size=35,
         )
@@ -401,11 +404,13 @@ def main():
     # 3. Generate all figures
     print(f"\nGenerating publication-quality baseline figures into: {output_dir}...")
     plot_baseline_evaluations(df_summary, last_runs_master, output_dir)
-    print("All 4 Figures generated successfully:")
+    print("All 6 Figures generated successfully:")
     print("  1. fig1_baseline_performance_comparison.png (R2 & RMSE Accuracy)")
     print("  2. fig2_baseline_training_time.png (Pure Single-Model Training Overhead in Seconds)")
     print("  3. fig3_baseline_inference_latency.png (Pure Inference Latency in Milliseconds)")
-    print("  4. fig4_baseline_parity_plots.png (Ground Truth vs Prediction)")
+    print("  4. fig4_baseline_parity_plots_esol.png (Ground Truth vs Prediction | ESOL)")
+    print("  5. fig4_baseline_parity_plots_freesolv.png (Ground Truth vs Prediction | FreeSolv)")
+    print("  6. fig4_baseline_parity_plots_lipophilicity.png (Ground Truth vs Prediction | Lipophilicity)")
     print("=" * 70 + "\n")
 
 

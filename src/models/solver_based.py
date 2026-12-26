@@ -70,7 +70,7 @@ class ClosedFormSolverHDRegressor:
     Matches the tuning grid specified in Table 7 of the paper
     """
     if lambda_candidates is None:
-      lambda_candidates = np.logspace(-1, 6, 50)
+      lambda_candidates = np.logspace(-4, 2, 50)
 
     if Z_val is not None and y_val is not None:
       # Option A: Tuning on an explicit validation hold-out set
@@ -101,8 +101,9 @@ class ClosedFormSolverHDRegressor:
       )
       ridge_cv.fit(Z_train, y_train)
       self.l2_reg = float(ridge_cv.alpha_)
-      self.model = ridge_cv
-      self.w = ridge_cv.coef_
-      self.intercept = ridge_cv.intercept_
+      self.model = Ridge(alpha=self.l2_reg, fit_intercept=self.fit_intercept, solver="auto")
+      self.model.fit(Z_train, y_train)
+      self.w = self.model.coef_
+      self.intercept = self.model.intercept_
 
     return self.l2_reg

@@ -56,7 +56,7 @@ def parse_args():
     parser.add_argument("--sigma", type=float, default=1.0, help="Continuous attribute step scale / bandwidth (sigma) for FPE.")
     
     # Evaluation arguments
-    parser.add_argument("--iterations", type=int, default=5, help="Number of seeded cross-validation runs.")
+    parser.add_argument("--iterations", type=int, default=10, help="Number of seeded cross-validation runs.")
     parser.add_argument(
         "--model", type=str, default="all", choices=["all", "core_algebraic", "iterative", "solver"],
         help="Regression model paradigm to evaluate."
@@ -65,9 +65,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, split_type, encoder_type):
+def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, split_type):
     metrics_history = []
-    test_errors_list = []
+    seed_mae_values = []
     
     print(f"--- Running Paradigm: {model_key.upper()} (Runs: {iterations}) ---")
     
@@ -92,15 +92,10 @@ def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, s
         y_tr_scaled = y_scaler.fit_transform(y_tr.reshape(-1, 1)).flatten()
         y_val_scaled = y_scaler.transform(y_val.reshape(-1, 1)).flatten()
         
-        # 3. Feature Normalization (StandardScaler + L2 Normalization)
-        x_scaler = StandardScaler()
-        X_tr_scaled = x_scaler.fit_transform(X_tr)
-        X_val_scaled = x_scaler.transform(X_val)
-        X_te_scaled = x_scaler.transform(X_te)
-        
-        X_tr_scaled = normalize(X_tr_scaled, norm='l2')
-        X_val_scaled = normalize(X_val_scaled, norm='l2')
-        X_te_scaled = normalize(X_te_scaled, norm='l2')
+        # 3. Feature Normalization (L2 Normalization)
+        X_tr_scaled = normalize(X_tr, norm='l2', axis=1)
+        X_val_scaled = normalize(X_val, norm='l2', axis=1)
+        X_te_scaled = normalize(X_te, norm='l2', axis=1)
         
         # 4. Model Training
         start_time = time.time()
@@ -111,7 +106,7 @@ def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, s
             
         elif model_key == "iterative":
             model = IterativeFeedbackHDRegressor(
-                num_models=4, learning_rate=0.005, cluster_lr=0.05, epochs=100
+                num_models=4, learning_rate=0.01, cluster_lr=0.05, epochs=100
             )
             model.fit(X_tr_scaled, y_tr_scaled)
             
@@ -129,9 +124,7 @@ def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, s
         run_metrics = calculate_regression_metrics(y_te, y_pred)
         run_metrics["runtime_sec"] = float(train_time)
         metrics_history.append(run_metrics)
-        
-        test_errors = np.abs(y_te - y_pred)
-        test_errors_list.extend(test_errors)
+        seed_mae_values.append(run_metrics["mae"])
         
         print(f"  [Run {run_idx+1:02d}] R2: {run_metrics['r2']:.4f} | "
               f"RMSE: {run_metrics['rmse']:.4f} | "
@@ -139,7 +132,7 @@ def run_benchmark_for_model(model_key, X_smiles, targets, data_HV, iterations, s
               f"Time: {train_time:.2f}s")
               
     summary = aggregate_seeded_runs(metrics_history)
-    return summary, np.array(test_errors_list)
+    return summary, np.array(seed_mae_values, dtype=np.float64)
 
 
 def main():
@@ -183,29 +176,27 @@ def main():
         models_to_run = [args.model]
         
     results_dict = {}
-    errors_dict = {}
+    seed_mae_dict = {}
     
     for model_key in models_to_run:
-        summary, all_errors = run_benchmark_for_model(
-            model_key, smiles_list, targets, data_HV, args.iterations, args.split_type, args.encoder
+        summary, seed_mae = run_benchmark_for_model(
+            model_key, smiles_list, targets, data_HV, args.iterations, args.split_type
         )
         results_dict[model_key] = summary
-        errors_dict[model_key] = all_errors
+        seed_mae_dict[model_key] = seed_mae
         
         print("\n" + format_metrics_summary(summary, model_name=model_key.upper(), dataset_name=args.dataset.upper()) + "\n")
         
-    if "solver" in errors_dict and "iterative" in errors_dict:
+    if "solver" in seed_mae_dict and "iterative" in seed_mae_dict:
         print("===============================================================")
-        print("STATISTICAL HYPOTHESIS TESTING (RO3: Wilcoxon Signed-Rank Test)")
+        print("STATISTICAL HYPOTHESIS TESTING (SEED-LEVEL PAIRED WILCOXON)")
         print("---------------------------------------------------------------")
         test_result = compute_wilcoxon_signed_rank(
-            errors_dict["solver"], errors_dict["iterative"], alternative="two-sided"
+            seed_mae_dict["solver"], seed_mae_dict["iterative"], alternative="two-sided"
         )
         print(f"Wilcoxon Statistic      : {test_result['statistic']:.4f}")
-        print(f"Asymptotic p-value      : {test_result['p_value']:.4e}")
-        print(
-            f"Statistically Significant (p < 0.05): {test_result['significant_at_0_05']}"
-        )
+        print(f"p-value                 : {test_result['p_value']:.4e}")
+        print(f"FINAL SIGNIFICANT (alpha=0.05): {test_result['significant_at_0_05']}")
         results_dict["hypothesis_test_solver_vs_iterative"] = test_result
         print("===============================================================\n")
 

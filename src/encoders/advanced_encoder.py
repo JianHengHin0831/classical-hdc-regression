@@ -1,19 +1,13 @@
 import math
-from typing import Dict, List, Sequence, Tuple, Union
+from typing import Dict, List, Sequence, Union
 
 import numpy as np
-from rdkit import Chem
-from rdkit.Chem import rdmolops
 
 try:
     from advanced_core import encode_batch_rs, prepare_batch_rs
     _HAS_RUST = True
 except ImportError:
-    try:
-        from src.encoders.advanced_core import encode_batch_rs, prepare_batch_rs
-        _HAS_RUST = True
-    except ImportError:
-        _HAS_RUST = False
+    _HAS_RUST = False
 
 
 def _l2_normalize(v: np.ndarray, eps: float = 1e-12) -> np.ndarray:
@@ -44,6 +38,8 @@ class AdvancedGraphEncoder:
         global_attr_weight: float = 2.0,
         bond_residual_weight: float = 0.2,
         atom_types: Sequence[str] | None = None,
+        chirality_residual_weight: float = 0.25,
+        dtype: np.dtype = np.float32,
     ):
         self.dim = int(dim)
         self.depth = int(depth)
@@ -54,6 +50,8 @@ class AdvancedGraphEncoder:
         self.use_chirality = bool(use_chirality)
         self.global_attr_weight = float(global_attr_weight)
         self.bond_residual_weight = float(bond_residual_weight)
+        self.chirality_residual_weight = float(chirality_residual_weight)
+        self.dtype = np.dtype(dtype)
 
         if fpe_step_scale is not None:
             self.sigma = float(fpe_step_scale)
@@ -95,7 +93,7 @@ class AdvancedGraphEncoder:
         smiles_list = list(molecules)
         num_mols = len(smiles_list)
         if num_mols == 0:
-            return np.empty((0, self.dim), dtype=np.float64)
+            return np.empty((0, self.dim), dtype=self.dtype) 
 
         if not _HAS_RUST:
             raise RuntimeError("Custom Rust extension 'advanced_core' not found. Run 'maturin develop --release'.")
@@ -133,8 +131,9 @@ class AdvancedGraphEncoder:
             self.normalize,
             edge_weights,
             chiral_tags,
+            self.chirality_residual_weight,
         )
-        graph_embeddings = np.asarray(graph_embeddings, dtype=np.float64)
+        graph_embeddings = np.asarray(graph_embeddings, dtype=self.dtype)
 
         # Stage 3: Microsecond FPE injection in Python
         if compute_diameter:
@@ -142,9 +141,10 @@ class AdvancedGraphEncoder:
             h_size = self._fractional_power_encoding(global_attrs_arr[:, 0:1], self.fpe_phases[0])
             h_diam = self._fractional_power_encoding(global_attrs_arr[:, 1:2], self.fpe_phases[1])
             g_attr = h_size + h_diam
-            return graph_embeddings + self.global_attr_weight * _l2_normalize(g_attr)
+            combined = graph_embeddings + self.global_attr_weight * _l2_normalize(g_attr)
+            return combined.astype(self.dtype, copy=False)
 
-        return graph_embeddings
+        return graph_embeddings.astype(self.dtype, copy=False)
 
     def _encode_single_mol(self, smiles: str) -> np.ndarray:
         return self.encode([smiles])[0]

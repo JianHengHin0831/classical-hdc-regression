@@ -68,7 +68,8 @@ def compute_wilcoxon_signed_rank(errors_model_a, errors_model_b, alternative="tw
     errors_b = np.abs(np.asarray(errors_model_b).flatten())
     
     # make sure the paired error vectors have the same length
-    assert len(errors_a) == len(errors_b), "Paired error vectors must have the same length."
+    if len(errors_a) != len(errors_b):
+        raise ValueError("Paired error vectors must have the same length.")
     
     # Filter out cases where the difference is zero to avoid division by zero errors
     if np.all(errors_a == errors_b):
@@ -91,6 +92,53 @@ def compute_wilcoxon_signed_rank(errors_model_a, errors_model_b, alternative="tw
         "hypothesis_rejected": bool(is_significant),
         "mean_abs_error_a": float(np.mean(errors_a)),
         "mean_abs_error_b": float(np.mean(errors_b))
+    }
+
+
+def holm_bonferroni_correction(p_values, alpha=0.05):
+    """
+    Applies Holm-Bonferroni correction to a family of p-values.
+
+    Args:
+        p_values (array-like): List/array of raw p-values.
+        alpha (float): Family-wise significance level.
+
+    Returns:
+        dict: Correction package with adjusted p-values and rejection flags.
+    """
+    p_values = np.asarray(p_values, dtype=np.float64).flatten()
+    m = len(p_values)
+    if m == 0:
+        return {
+            "alpha": float(alpha),
+            "raw_p_values": [],
+            "adjusted_p_values": [],
+            "reject_flags": [],
+            "any_significant": False,
+            "all_significant": False,
+        }
+
+    order = np.argsort(p_values)
+    ordered = p_values[order]
+
+    adjusted_ordered = np.empty(m, dtype=np.float64)
+    running_max = 0.0
+    for i, p in enumerate(ordered):
+        adj = (m - i) * p
+        running_max = max(running_max, adj)
+        adjusted_ordered[i] = min(1.0, running_max)
+
+    adjusted = np.empty(m, dtype=np.float64)
+    adjusted[order] = adjusted_ordered
+    reject_flags = adjusted < alpha
+
+    return {
+        "alpha": float(alpha),
+        "raw_p_values": p_values.tolist(),
+        "adjusted_p_values": adjusted.tolist(),
+        "reject_flags": reject_flags.tolist(),
+        "any_significant": bool(np.any(reject_flags)),
+        "all_significant": bool(np.all(reject_flags)),
     }
 
 def format_metrics_summary(summary_dict, model_name="Model", dataset_name="ESOL"):

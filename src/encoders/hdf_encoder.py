@@ -56,7 +56,7 @@ class HDFEncoder:
 
     def encode(self, smiles_list):
         data_HV = self.encoder_instance.encode(smiles_list)
-        return np.asarray(data_HV, dtype=np.float64)  # 保持原始输出，不在此时做 sk_normalize
+        return np.asarray(data_HV, dtype=self.dtype)  # 保持原始输出，不在此时做 sk_normalize
 
     def __call__(self, smiles_input: Union[str, Sequence[str]]) -> np.ndarray:
         """Allows direct functional invocation, e.g., enc(smiles)."""

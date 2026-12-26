@@ -20,10 +20,11 @@ def _resolve_scaffold_split():
 
 def prepare_and_split_data(smiles_list, targets, data_HV, seed=42, apply_l2_norm=True):
     """
-    Unified data preparation pipeline: split, standardize, and normalize.
+    Unified data preparation pipeline: split, target-standardize, and feature-normalize.
     
     This function encapsulates the standard 80/10/10 scaffold split followed by
-    target standardization and feature normalization that is repeated across all experiments.
+    target standardization and optional feature L2 normalization that is repeated
+    across all experiments.
     
     Args:
         smiles_list (list): List of SMILES strings
@@ -41,7 +42,7 @@ def prepare_and_split_data(smiles_list, targets, data_HV, seed=42, apply_l2_norm
             - 'y_val_scaled': Standardized validation targets
             - 'y_te_scaled': Standardized test targets (original scale reference)
             - 'y_scaler': Fitted StandardScaler for targets (for inverse transform)
-            - 'x_scaler': Fitted StandardScaler for features
+            - 'x_scaler': None (kept for backward compatibility)
             - 'y_te_original': Test targets in original scale
     """
     np.random.seed(seed)
@@ -65,17 +66,16 @@ def prepare_and_split_data(smiles_list, targets, data_HV, seed=42, apply_l2_norm
     y_val_scaled = y_scaler.transform(y_val_arr.reshape(-1, 1)).flatten()
     y_te_scaled = y_scaler.transform(y_te_arr.reshape(-1, 1)).flatten()
     
-    # 3. Feature Standardization (fit on training, apply to all)
-    x_scaler = StandardScaler()
-    X_tr_scaled = x_scaler.fit_transform(X_tr)
-    X_val_scaled = x_scaler.transform(X_val)
-    X_te_scaled = x_scaler.transform(X_te)
+    # 3. Feature handling: no StandardScaler, keep raw HVs.
+    X_tr_scaled = np.asarray(X_tr, dtype=np.float64)
+    X_val_scaled = np.asarray(X_val, dtype=np.float64)
+    X_te_scaled = np.asarray(X_te, dtype=np.float64)
     
     # 4. Optional L2 Normalization
     if apply_l2_norm:
-        X_tr_scaled = normalize(X_tr_scaled, norm='l2')
-        X_val_scaled = normalize(X_val_scaled, norm='l2')
-        X_te_scaled = normalize(X_te_scaled, norm='l2')
+        X_tr_scaled = normalize(X_tr_scaled, norm='l2', axis=1)
+        X_val_scaled = normalize(X_val_scaled, norm='l2', axis=1)
+        X_te_scaled = normalize(X_te_scaled, norm='l2', axis=1)
     
     return {
         'X_tr_scaled': X_tr_scaled,
@@ -87,7 +87,7 @@ def prepare_and_split_data(smiles_list, targets, data_HV, seed=42, apply_l2_norm
         'y_tr_original': y_tr_arr,
         'y_val_original': y_val_arr,
         'y_scaler': y_scaler,
-        'x_scaler': x_scaler,
+        'x_scaler': None,
         'y_te_original': y_te_arr
     }
 
@@ -100,6 +100,7 @@ def get_train_val_test_splits(smiles_list, targets, data_HV, seed=42):
     Returns:
         tuple: (X_tr, X_val, X_te, y_tr, y_val, y_te)
     """
+    scaffold_split = _resolve_scaffold_split()
     return scaffold_split(
         smiles_list, targets, data_HV=data_HV,
         frac_train=0.8, frac_valid=0.1, frac_test=0.1,

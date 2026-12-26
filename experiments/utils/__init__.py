@@ -12,7 +12,6 @@ from .plotting_figures import (
     plot_dual_bar_comparison,
     plot_line_comparison,
     plot_box_comparison,
-    plot_wilcoxon_residual_distribution,
     plot_parity_panels,
 )
 from .serialization import NpEncoder
@@ -29,7 +28,6 @@ __all__ = [
     "plot_dual_bar_comparison",
     "plot_line_comparison",
     "plot_box_comparison",
-    "plot_wilcoxon_residual_distribution",
     "plot_parity_panels",
     "NpEncoder",
     "ensure_project_imports",

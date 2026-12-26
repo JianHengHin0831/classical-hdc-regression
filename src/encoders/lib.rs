@@ -187,27 +187,34 @@ fn encode_batch_inner(
     normalize: bool,
     edge_weights: Option<&Array1<f64>>,
     chiral_tags: Option<&Array1<i8>>,
+    chirality_residual_weight: f64,
 ) -> (Array2<f64>, Array2<f64>) {
     let n = feature_indices.len();
     let d = codebook.ncols();
     let batch_has_edges = edge_index.ncols() > 0;
 
     let mut node_hv = Array2::zeros((n, d));
+    let alpha = chirality_residual_weight.max(0.0);
     for i in 0..n {
         let idx = feature_indices[i] as usize;
         let base_row = codebook.row(idx);
 
         if let Some(tags) = chiral_tags {
             let tag = tags[i];
-            if tag == 1 {
-                let rolled = roll_row(&base_row, 1);
+            if tag == 1 || tag == 2 {
+                let shift = if tag == 1 { 1 } else { -1 };
+                let rolled = roll_row(&base_row, shift);
+
+                let mut norm = 0.0f64;
                 for col in 0..d {
-                    node_hv[[i, col]] = rolled[col];
+                    let mixed = base_row[col] + alpha * rolled[col];
+                    node_hv[[i, col]] = mixed;
+                    norm += mixed * mixed;
                 }
-            } else if tag == 2 {
-                let rolled = roll_row(&base_row, -1);
+
+                let inv_norm = 1.0 / (norm.sqrt() + 1e-8);
                 for col in 0..d {
-                    node_hv[[i, col]] = rolled[col];
+                    node_hv[[i, col]] *= inv_norm;
                 }
             } else {
                 node_hv.row_mut(i).assign(&base_row);
@@ -505,7 +512,7 @@ fn prepare_batch_inner(
 // ---------------------------------------------------------------------------
 
 #[pyfunction]
-#[pyo3(signature = (codebook, feature_indices, edge_index, batch_indices, num_graphs, depth, normalize, edge_weights=None, chiral_tags=None))]
+#[pyo3(signature = (codebook, feature_indices, edge_index, batch_indices, num_graphs, depth, normalize, edge_weights=None, chiral_tags=None, chirality_residual_weight=0.25))]
 fn encode_batch_rs<'py>(
     py: Python<'py>,
     codebook: PyReadonlyArray2<'py, f64>,
@@ -517,6 +524,7 @@ fn encode_batch_rs<'py>(
     normalize: bool,
     edge_weights: Option<PyReadonlyArray1<'py, f64>>,
     chiral_tags: Option<PyReadonlyArray1<'py, i8>>,
+    chirality_residual_weight: f64,
 ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
     let codebook = codebook.to_owned_array();
     let feature_indices = feature_indices.to_owned_array();
@@ -537,6 +545,7 @@ fn encode_batch_rs<'py>(
             normalize,
             ew_opt.as_ref(),
             ct_opt.as_ref(),
+            chirality_residual_weight,
         )
     });
 

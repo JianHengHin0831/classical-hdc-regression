@@ -6,6 +6,7 @@ from datetime import datetime
 
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 
 from utils import (
     ensure_project_imports,
@@ -16,7 +17,6 @@ from utils import (
     prepare_and_split_data,
     plot_dual_bar_comparison,
     plot_bar_comparison,
-    plot_wilcoxon_residual_distribution,
 )
 
 # Ensure imports from the root src directory work when executing from experiments/
@@ -27,6 +27,7 @@ from src.utils.metrics import (
     calculate_regression_metrics,
     aggregate_seeded_runs,
     compute_wilcoxon_signed_rank,
+    holm_bonferroni_correction,
     format_metrics_summary
 )
 from src.encoders.smiles_encoder import MoleHDSMILESEncoder
@@ -52,8 +53,13 @@ def parse_args():
                         help="Global hypervector dimensionality. If None, loaded from config.")
     parser.add_argument("--gramsize", type=int, default=3,
                         help="N-gram window size for 1D SMILES encoder.")
-    parser.add_argument("--iterations", type=int, default=5,
+    parser.add_argument("--iterations", type=int, default=10,
                         help="Number of seeded cross-validation runs (n >= 5).")
+    parser.add_argument("--enable_significance", dest="enable_significance", action="store_true",
+                        help="Enable seed-level Wilcoxon tests and Holm-Bonferroni correction across datasets.")
+    parser.add_argument("--disable_significance", dest="enable_significance", action="store_false",
+                        help="Disable significance analysis (enabled by default).")
+    parser.set_defaults(enable_significance=True)
     parser.add_argument("--output_dir", type=str, default="outputs",
                         help="Root directory for saving evaluation results and figures.")
     return parser.parse_args()
@@ -64,10 +70,7 @@ def parse_args():
 # =====================================================================
 def run_phase1_model(model_key, smiles_list, targets, data_HV, iterations, model_cfg=None):
     metrics_history = []
-    all_runs_raw_preds = []
-    all_runs_std_preds = []
-    y_te_true_saved = None
-    y_te_scaled_true_saved = None
+    seed_mae_values = []
     last_run_data = {}
     
     print(f"\n--- Running Paradigm: {model_key.upper()} ({iterations} Seeded Runs) ---")
@@ -99,7 +102,11 @@ def run_phase1_model(model_key, smiles_list, targets, data_HV, iterations, model
         
         if model_key == "core_algebraic":
             k_levels = model_cfg.get("num_levels", 100) if model_cfg else 100
-            bin_mem = model_cfg.get("binarize_memory", True) if model_cfg else True
+            # Backward compatibility for phase1 sweep exports that use "binarize".
+            bin_mem = (
+                model_cfg.get("binarize_memory", model_cfg.get("binarize", True))
+                if model_cfg else True
+            )
             model = CoreAlgebraicHDRegressor(num_levels=k_levels, binarize_memory=bin_mem, seed=seed)
             model.fit(X_tr_scaled, y_tr_scaled)
             
@@ -128,16 +135,11 @@ def run_phase1_model(model_key, smiles_list, targets, data_HV, iterations, model
         y_pred = y_scaler.inverse_transform(y_pred_scaled.reshape(-1, 1)).flatten()
         y_te_true = prepared['y_te_original']
         
-        # Record predictions across seeds to compute independent ensemble residuals
-        all_runs_raw_preds.append(y_pred)
-        all_runs_std_preds.append(y_pred_scaled)
-        y_te_true_saved = y_te_true
-        y_te_scaled_true_saved = y_te_scaled_true
-        
         # 6. Metrics Logging per Seed Run
         run_metrics = calculate_regression_metrics(y_te_true, y_pred)
         run_metrics["runtime_sec"] = float(train_time)
         metrics_history.append(run_metrics)
+        seed_mae_values.append(run_metrics["mae"])
         
         print(f"  [Run {run_idx+1:02d}] R2: {run_metrics['r2']:7.4f} | "
               f"RMSE: {run_metrics['rmse']:7.4f} | "
@@ -148,19 +150,13 @@ def run_phase1_model(model_key, smiles_list, targets, data_HV, iterations, model
             last_run_data = {"y_true": y_te_true, "y_pred": y_pred}
             
     summary = aggregate_seeded_runs(metrics_history)
-    
-    # Compute true independent residuals by averaging predictions across seeds
-    mean_raw_pred = np.mean(all_runs_raw_preds, axis=0)
-    mean_std_pred = np.mean(all_runs_std_preds, axis=0)
-    independent_raw_errors = np.abs(y_te_true_saved - mean_raw_pred)
-    independent_std_errors = np.abs(y_te_scaled_true_saved - mean_std_pred)
-    
-    return summary, independent_raw_errors, independent_std_errors, last_run_data, metrics_history
+
+    return summary, np.array(seed_mae_values, dtype=np.float64), last_run_data, metrics_history
 
 # =====================================================================
 # 4. Multi-Dataset Academic Plotting
 # =====================================================================
-def plot_multi_dataset_evaluations(all_results, pooled_wilcoxon, fig_dir):
+def plot_multi_dataset_evaluations(all_results, fig_dir):
     setup_publication_style()
     
     datasets = [d for d in all_results.keys() if isinstance(all_results[d], dict) and "models" in all_results[d]]
@@ -233,23 +229,92 @@ def plot_multi_dataset_evaluations(all_results, pooled_wilcoxon, fig_dir):
         label_format=".2f",
         output_path=os.path.join(fig_dir, "fig2_training_time_comparison"),
     )
-    
-    # -------------------------------------------------------------
-    # Figure 3: Pooled Standardized Residual Distributions & Global Wilcoxon
-    # -------------------------------------------------------------
-    if pooled_wilcoxon:
-        plot_wilcoxon_residual_distribution(
-            pooled_wilcoxon["iterative_errors"],
-            pooled_wilcoxon["solver_errors"],
-            labels=["Iterative Feedback\n(RegHD)", "Closed-Form Solver\n(FLASH-style)"],
-            title="RO3: Global Hypothesis Testing on Standardized Residuals",
-            ylabel="Standardized Absolute Residuals (|z_true - z_pred|)",
-            test_result=pooled_wilcoxon["test_result"],
-            test_description="Pooled Wilcoxon Signed-Rank Test across All Datasets:",
-            output_path=os.path.join(fig_dir, "fig3_global_wilcoxon_residual_distributions"),
+
+
+def plot_significance_conclusion(dataset_wilcoxon_records, holm_pkg, fig_dir, enabled=True, alpha=0.05):
+    """Figure 3: Statistical significance conclusion (raw vs Holm-corrected p-values)."""
+    setup_publication_style()
+    os.makedirs(fig_dir, exist_ok=True)
+
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+
+    if not enabled:
+        ax.axis("off")
+        ax.text(
+            0.5,
+            0.55,
+            "Significance analysis is disabled",
+            ha="center",
+            va="center",
+            fontsize=13,
+            fontweight="bold",
         )
+        ax.text(
+            0.5,
+            0.42,
+            "Run with --enable_significance to generate statistical conclusion.",
+            ha="center",
+            va="center",
+            fontsize=11,
+        )
+        fig.suptitle("Figure 3: Statistical Significance Summary", fontweight="bold", fontsize=14)
+        fig.tight_layout()
+        fig.savefig(os.path.join(fig_dir, "fig3_significance_summary.png"), dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return
 
+    if not dataset_wilcoxon_records or holm_pkg is None:
+        ax.axis("off")
+        ax.text(
+            0.5,
+            0.52,
+            "No valid paired Wilcoxon records available",
+            ha="center",
+            va="center",
+            fontsize=12,
+            fontweight="bold",
+        )
+        fig.suptitle("Figure 3: Statistical Significance Summary", fontweight="bold", fontsize=14)
+        fig.tight_layout()
+        fig.savefig(os.path.join(fig_dir, "fig3_significance_summary.png"), dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return
 
+    datasets = [rec["dataset"].upper() for rec in dataset_wilcoxon_records]
+    raw_p = np.array(holm_pkg["raw_p_values"], dtype=np.float64)
+    holm_p = np.array(holm_pkg["adjusted_p_values"], dtype=np.float64)
+    reject = np.array(holm_pkg["reject_flags"], dtype=bool)
+
+    x = np.arange(len(datasets))
+    width = 0.36
+
+    bars_raw = ax.bar(x - width / 2, raw_p, width=width, label="Raw p-value", edgecolor="k", alpha=0.9)
+    bars_holm = ax.bar(x + width / 2, holm_p, width=width, label="Holm-adjusted p-value", edgecolor="k", alpha=0.9)
+
+    for idx, flag in enumerate(reject):
+        if flag:
+            ax.text(x[idx], max(raw_p[idx], holm_p[idx]) + 0.01, "sig", ha="center", va="bottom", fontsize=10, fontweight="bold")
+
+    ax.axhline(alpha, color="red", linestyle="--", linewidth=1.5, label=f"alpha = {alpha:.2f}")
+    ax.set_xticks(x)
+    ax.set_xticklabels(datasets)
+    ax.set_ylabel("p-value")
+    ax.set_xlabel("Dataset")
+    ax.set_ylim(0.0, max(1.0, float(np.max(np.r_[raw_p, holm_p]) * 1.15)))
+    ax.legend()
+
+    final_significant = bool(holm_pkg["any_significant"])
+    conclusion = "SIGNIFICANT" if final_significant else "NOT SIGNIFICANT"
+    fig.suptitle(
+        f"Figure 3: Statistical Significance Summary (Conclusion: {conclusion})",
+        fontweight="bold",
+        fontsize=14,
+    )
+
+    fig.tight_layout()
+    fig.savefig(os.path.join(fig_dir, "fig3_significance_summary.png"), dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    
 # =====================================================================
 # 5. Main Execution Flow
 # =====================================================================
@@ -272,11 +337,13 @@ def main():
     print(f"   Target Datasets : {[d.upper() for d in args.datasets]}")
     print(f"   Split Method    : SCAFFOLD SPLIT (80% Train / 10% Valid / 10% Test)")
     print(f"   Iterations      : {args.iterations} Seeded Runs per Dataset")
+    print(f"   Significance    : {'ENABLED' if args.enable_significance else 'DISABLED'}")
     print(f"   Output Directory: {output_dir}")
     print("=" * 70)
-    
+
     all_benchmark_results = {}
-    pooled_std_errors = {"solver": [], "iterative": []}
+    dataset_wilcoxon_records = []
+    holm_pkg = None
     
     models_to_run = ["core_algebraic", "iterative", "solver"]
     
@@ -290,8 +357,7 @@ def main():
         print(f"Clean dataset loaded. Total valid molecules: {len(smiles_list)}")
         
         dataset_results = {"models": {}, "wilcoxon_test": None}
-        dataset_raw_errors = {}
-        dataset_std_errors = {}
+        dataset_seed_mae = {}
         last_runs_dict = {}
         
         for model_key in models_to_run:
@@ -309,60 +375,81 @@ def main():
             encoder = MoleHDSMILESEncoder(dim=model_dim, gramsize=args.gramsize, random_state=42)
             data_HV = encoder.encode(smiles_list)
             
-            summary, raw_errs, std_errs, last_run, _ = run_phase1_model(
+            summary, seed_mae, last_run, _ = run_phase1_model(
                 model_key, smiles_list, targets, data_HV, args.iterations, model_cfg=m_cfg
             )
             
             dataset_results["models"][model_key] = summary
-            dataset_raw_errors[model_key] = raw_errs
-            dataset_std_errors[model_key] = std_errs
+            dataset_seed_mae[model_key] = seed_mae
             last_runs_dict[model_key] = last_run
-            
-            if model_key in pooled_std_errors:
-                pooled_std_errors[model_key].extend(std_errs)
                 
             print("\n" + format_metrics_summary(summary, model_name=model_key.upper(), dataset_name=dataset_key.upper()) + "\n")
             
-        # Individual Dataset Wilcoxon Signed-Rank Test (Hypothesis 2 per dataset)
-        if "solver" in dataset_raw_errors and "iterative" in dataset_raw_errors:
+        # Individual dataset Wilcoxon test using seed-level paired MAE values.
+        if args.enable_significance and "solver" in dataset_seed_mae and "iterative" in dataset_seed_mae:
             print(f"--- Statistical Hypothesis Testing for {dataset_key.upper()} ---")
             dataset_wilcoxon = compute_wilcoxon_signed_rank(
-                dataset_raw_errors["solver"], dataset_raw_errors["iterative"], alternative="two-sided"
+                dataset_seed_mae["solver"], dataset_seed_mae["iterative"], alternative="two-sided"
             )
             print(f"   Wilcoxon W Statistic : {dataset_wilcoxon['statistic']:.4f}")
-            print(f"   Asymptotic p-value   : {dataset_wilcoxon['p_value']:.4e}")
+            print(f"   p-value              : {dataset_wilcoxon['p_value']:.4e}")
             print(f"   Significant (p < 0.05): {dataset_wilcoxon['significant_at_0_05']}\n")
             dataset_results["wilcoxon_test"] = dataset_wilcoxon
+            dataset_wilcoxon_records.append({
+                "dataset": dataset_key,
+                "p_value": float(dataset_wilcoxon["p_value"]),
+                "statistic": float(dataset_wilcoxon["statistic"]),
+            })
             
         all_benchmark_results[dataset_key] = dataset_results
 
-    # Global Pooled Wilcoxon Signed-Rank Test across all datasets
-    pooled_test_pkg = None
-    if len(pooled_std_errors["solver"]) > 0 and len(pooled_std_errors["iterative"]) > 0:
-        print("=" * 70)
-        print("GLOBAL STATISTICAL HYPOTHESIS TESTING (POOLED STANDARDIZED RESIDUALS)")
-        print("-" * 70)
-        solver_arr = np.array(pooled_std_errors["solver"])
-        iter_arr = np.array(pooled_std_errors["iterative"])
-        
-        global_wilcoxon = compute_wilcoxon_signed_rank(solver_arr, iter_arr, alternative="two-sided")
-        print(f"   Total Pooled Observations : {len(solver_arr)}")
-        print(f"   Global Wilcoxon Statistic : {global_wilcoxon['statistic']:.4f}")
-        print(f"   Global Asymptotic p-value : {global_wilcoxon['p_value']:.4e}")
-        print(f"   Significant (p < 0.05)    : {global_wilcoxon['significant_at_0_05']}")
-        print("=" * 70 + "\n")
-        
-        all_benchmark_results["global_pooled_wilcoxon_test"] = global_wilcoxon
-        pooled_test_pkg = {
-            "solver_errors": solver_arr,
-            "iterative_errors": iter_arr,
-            "test_result": global_wilcoxon
+    # Family-wise correction and final significance conclusion across datasets.
+    if args.enable_significance and dataset_wilcoxon_records:
+        raw_pvals = [r["p_value"] for r in dataset_wilcoxon_records]
+        holm_pkg = holm_bonferroni_correction(raw_pvals, alpha=0.05)
+
+        for i, rec in enumerate(dataset_wilcoxon_records):
+            ds = rec["dataset"]
+            all_benchmark_results[ds]["wilcoxon_test"]["adjusted_p_value_holm"] = holm_pkg["adjusted_p_values"][i]
+            all_benchmark_results[ds]["wilcoxon_test"]["significant_holm_0_05"] = holm_pkg["reject_flags"][i]
+
+        final_significant = bool(holm_pkg["any_significant"])
+        all_benchmark_results["wilcoxon_multiple_comparison"] = {
+            "method": "Holm-Bonferroni",
+            "alpha": 0.05,
+            "datasets": [r["dataset"] for r in dataset_wilcoxon_records],
+            "raw_p_values": holm_pkg["raw_p_values"],
+            "adjusted_p_values": holm_pkg["adjusted_p_values"],
+            "significant_flags": holm_pkg["reject_flags"],
+            "final_significant": final_significant,
+            "criterion": "At least one dataset remains significant after Holm-Bonferroni correction.",
         }
+
+        print("=" * 70)
+        print("FINAL STATISTICAL CONCLUSION (SEED-LEVEL WILCOXON + HOLM CORRECTION)")
+        print("-" * 70)
+        for i, rec in enumerate(dataset_wilcoxon_records):
+            print(
+                f"   {rec['dataset'].upper():<15} raw p={holm_pkg['raw_p_values'][i]:.4e} | "
+                f"Holm p={holm_pkg['adjusted_p_values'][i]:.4e} | "
+                f"Significant={holm_pkg['reject_flags'][i]}"
+            )
+        print(f"   FINAL SIGNIFICANT (Holm, alpha=0.05): {final_significant}")
+        print("=" * 70 + "\n")
+    elif args.enable_significance:
+        print("Significance testing enabled, but no valid paired records were produced; skipping Holm correction.")
 
     # Generate summary figures
     print(f"Generating consolidated multi-dataset figures into: {output_dir}...")
-    plot_multi_dataset_evaluations(all_benchmark_results, pooled_test_pkg, output_dir)
-    print("Multi-dataset performance bar plots, training time comparison, and global Wilcoxon distributions saved.")
+    plot_multi_dataset_evaluations(all_benchmark_results, output_dir)
+    plot_significance_conclusion(
+        dataset_wilcoxon_records,
+        holm_pkg,
+        output_dir,
+        enabled=args.enable_significance,
+        alpha=0.05,
+    )
+    print("Multi-dataset performance bar plots and training time comparison saved.")
 
     # Save comprehensive results JSON
     json_path = os.path.join(output_dir, "results.json")

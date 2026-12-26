@@ -2,6 +2,7 @@ import os
 import yaml
 import itertools
 import argparse
+import importlib
 from datetime import datetime
 from typing import Dict, Any, List
 
@@ -44,7 +45,7 @@ def parse_args():
         description="Phase 2: Molecular Encoder Sweep Driven by a Fixed Decoder Paradigm."
     )
     parser.add_argument(
-        "--decoder", type=str, default="solver", choices=["solver", "iterative"],
+        "--decoder", type=str, default="iterative", choices=["solver", "iterative"],
         help="Decoder paradigm to drive the Phase 2 encoder sweep: 'solver' (default, FLASH) or 'iterative' (RegHD)."
     )
     parser.add_argument(
@@ -84,15 +85,27 @@ def run_experiment_phase2(config: Dict[str, Any], data_dir: str, target_decoder:
     # Pre-configure solver candidates
     solver_cfg = decoders_cfg['solver_based']['l2_reg']
     l2_candidates = np.logspace(solver_cfg['min_exp'], solver_cfg['max_exp'], solver_cfg['num_steps']).tolist()
-    
-    hdf_param_space = {
+    iter_candidates = list(generate_grid(decoders_cfg.get('iterative_based', {})))
+
+    struct_param_space = {
         'depth': encoders_cfg['advanced_hdf']['message_passing_depth'],
-        'fpe_step_scale': encoders_cfg['advanced_hdf']['fpe_step_scale'],
         'use_bond_types': encoders_cfg['advanced_hdf']['use_bond_types'],
         'use_chirality': encoders_cfg['advanced_hdf']['use_chirality']
     }
-    hdf_combinations = list(generate_grid(hdf_param_space))
+    struct_combinations = list(generate_grid(struct_param_space))
+    sigma_candidates = encoders_cfg['advanced_hdf']['fpe_step_scale']
+    has_positive_sigma = any(float(s) > 0.0 for s in sigma_candidates)
     smiles_grams = encoders_cfg.get('smiles_1d', {}).get('gramsize', [3])
+
+    try:
+        advanced_core = importlib.import_module("advanced_core")
+        prepare_batch_rs = advanced_core.prepare_batch_rs
+        encode_batch_rs = advanced_core.encode_batch_rs
+    except Exception as exc:
+        raise RuntimeError(
+            "Rust extension 'advanced_core' is required for Phase 2 sweep. "
+            "Run 'maturin develop --release' first."
+        ) from exc
 
     print(f"Executing Phase 2 Sweep using target decoder: {target_decoder.upper()}")
 
@@ -107,33 +120,18 @@ def run_experiment_phase2(config: Dict[str, Any], data_dir: str, target_decoder:
         print(f"Loaded {n_mols} valid molecules.")
 
         # -------------------------------------------------------------
-        # ACCELERATION 1: Pre-calculate Scaffold Split INDICES once!
-        # Eliminates 540 redundant Bemis-Murcko graph extractions.
+        # ACCELERATION 1: Pre-calculate exact Scaffold Split indices once.
+        # Uses integer IDs directly to avoid O(N^2) target-value matching.
         # -------------------------------------------------------------
-        dummy_data = np.zeros((n_mols, 1), dtype=np.float32)
-        _, _, _, y_tr_raw, y_val_raw, y_te_raw = scaffold_split(
-            smiles_list, targets, data_HV=dummy_data,
+        sample_ids = np.arange(n_mols)
+        id_tr, id_val, id_te, _, _, _ = scaffold_split(
+            smiles_list, targets, data_HV=sample_ids[:, np.newaxis],
             frac_train=0.8, frac_valid=0.1, frac_test=0.1,
             random_state=val_seed
         )
-        
-        # Get index masks for ultra-fast numpy slicing
-        train_idx = np.array([i for i, y in enumerate(targets) if any(np.isclose(y, y_tr_raw))], dtype=np.int64)
-        val_idx = np.array([i for i, y in enumerate(targets) if any(np.isclose(y, y_val_raw))], dtype=np.int64)
-        test_idx = np.array([i for i, y in enumerate(targets) if any(np.isclose(y, y_te_raw))], dtype=np.int64)
-        
-        # Fallback index isolation if duplicate target values exist
-        if len(train_idx) + len(val_idx) + len(test_idx) != n_mols:
-            # Rigorous index extraction using scaffold split directly on integer IDs
-            sample_ids = np.arange(n_mols)
-            id_tr, id_val, id_te, _, _, _ = scaffold_split(
-                smiles_list, targets, data_HV=sample_ids[:, np.newaxis],
-                frac_train=0.8, frac_valid=0.1, frac_test=0.1,
-                random_state=val_seed
-            )
-            train_idx = id_tr.flatten().astype(np.int64)
-            val_idx = id_val.flatten().astype(np.int64)
-            test_idx = id_te.flatten().astype(np.int64)
+        train_idx = id_tr.flatten().astype(np.int64)
+        val_idx = id_val.flatten().astype(np.int64)
+        test_idx = id_te.flatten().astype(np.int64)
 
         # -------------------------------------------------------------
         # ACCELERATION 2: Pre-standardize Targets once per dataset!
@@ -146,6 +144,62 @@ def run_experiment_phase2(config: Dict[str, Any], data_dir: str, target_decoder:
         y_tr_s = y_scaler.fit_transform(y_tr.reshape(-1, 1)).flatten()
         y_val_s = y_scaler.transform(y_val.reshape(-1, 1)).flatten()
         y_te_true = np.asarray(y_te, dtype=np.float64).flatten()
+
+        def fit_and_record(X_tr_s, X_val_s, X_te_s, base_record):
+            if target_decoder == "solver":
+                solver_model = ClosedFormSolverHDRegressor()
+                solver_model.tune_lambda(X_tr_s, y_tr_s, X_val_s, y_val_s, lambda_candidates=l2_candidates)
+
+                y_pred_val = y_scaler.inverse_transform(solver_model.predict(X_val_s).reshape(-1, 1)).flatten()
+                y_pred_te = y_scaler.inverse_transform(solver_model.predict(X_te_s).reshape(-1, 1)).flatten()
+
+                rec = dict(base_record)
+                rec.update({
+                    'Model': 'Closed-Form Solver',
+                    'L2_Reg': float(solver_model.l2_reg),
+                    'Num_Models': 1,
+                    'Learning_Rate': 0.0,
+                    'Epochs': 0,
+                    'Val_R2': float(r2_score(y_val, y_pred_val)),
+                    'Val_RMSE': float(np.sqrt(mean_squared_error(y_val, y_pred_val))),
+                    'Val_MAE': float(mean_absolute_error(y_val, y_pred_val)),
+                    'Test_R2': float(r2_score(y_te_true, y_pred_te)),
+                    'Test_RMSE': float(np.sqrt(mean_squared_error(y_te_true, y_pred_te))),
+                    'Test_MAE': float(mean_absolute_error(y_te_true, y_pred_te))
+                })
+                results.append(rec)
+
+            elif target_decoder == "iterative":
+                for i_cfg in iter_candidates:
+                    lr = float(i_cfg['learning_rate'])
+                    n_models = int(i_cfg['num_models'])
+                    epochs = int(i_cfg['epochs'])
+                    iter_model = IterativeFeedbackHDRegressor(
+                        num_models=n_models,
+                        learning_rate=lr,
+                        cluster_lr=lr * 10.0,
+                        epochs=epochs,
+                    )
+                    iter_model.fit(X_tr_s, y_tr_s)
+
+                    y_pred_val = y_scaler.inverse_transform(iter_model.predict(X_val_s).reshape(-1, 1)).flatten()
+                    y_pred_te = y_scaler.inverse_transform(iter_model.predict(X_te_s).reshape(-1, 1)).flatten()
+
+                    rec = dict(base_record)
+                    rec.update({
+                        'Model': 'Iterative Feedback',
+                        'L2_Reg': 0.0,
+                        'Num_Models': n_models,
+                        'Learning_Rate': lr,
+                        'Epochs': epochs,
+                        'Val_R2': float(r2_score(y_val, y_pred_val)),
+                        'Val_RMSE': float(np.sqrt(mean_squared_error(y_val, y_pred_val))),
+                        'Val_MAE': float(mean_absolute_error(y_val, y_pred_val)),
+                        'Test_R2': float(r2_score(y_te_true, y_pred_te)),
+                        'Test_RMSE': float(np.sqrt(mean_squared_error(y_te_true, y_pred_te))),
+                        'Test_MAE': float(mean_absolute_error(y_te_true, y_pred_te))
+                    })
+                    results.append(rec)
 
         for dim in dims:
             print(f"\n>>> Hypervector Dimension: D = {dim}")
@@ -160,83 +214,151 @@ def run_experiment_phase2(config: Dict[str, Any], data_dir: str, target_decoder:
                 X_val = data_HV_smiles[val_idx]
                 X_te = data_HV_smiles[test_idx]
                 
-                x_scaler = StandardScaler()
-                X_tr_s = normalize(x_scaler.fit_transform(X_tr), norm='l2')
-                X_val_s = normalize(x_scaler.transform(X_val), norm='l2')
-                X_te_s = normalize(x_scaler.transform(X_te), norm='l2')
-                
-                if target_decoder == "solver":
-                    solver_model = ClosedFormSolverHDRegressor()
-                    solver_model.tune_lambda(X_tr_s, y_tr_s, X_val_s, y_val_s, lambda_candidates=l2_candidates)
-                    
-                    y_pred_val = y_scaler.inverse_transform(solver_model.predict(X_val_s).reshape(-1, 1)).flatten()
-                    y_pred_te = y_scaler.inverse_transform(solver_model.predict(X_te_s).reshape(-1, 1)).flatten()
-                    
-                    results.append({
-                        'Dataset': d_name.upper(), 'Encoder': 'SMILES_1D', 'Model': 'Closed-Form Solver',
-                        'Dim': dim, 'Depth': 0, 'FPE_Sigma': 0.0, 'Use_Bond': False, 'Use_Chirality': False,
-                        'Gramsize': gram, 'L2_Reg': float(solver_model.l2_reg),
-                        'Num_Models': 1, 'Learning_Rate': 0.0, 'Epochs': 0,
-                        'Val_R2': float(r2_score(y_val, y_pred_val)),
-                        'Val_RMSE': float(np.sqrt(mean_squared_error(y_val, y_pred_val))),
-                        'Val_MAE': float(mean_absolute_error(y_val, y_pred_val)),
-                        'Test_R2': float(r2_score(y_te_true, y_pred_te)),
-                        'Test_RMSE': float(np.sqrt(mean_squared_error(y_te_true, y_pred_te))),
-                        'Test_MAE': float(mean_absolute_error(y_te_true, y_pred_te))
-                    })
+                # Keep feature preprocessing consistent with run_experiments.py
+                X_tr_s = normalize(X_tr, norm='l2', axis=1)
+                X_val_s = normalize(X_val, norm='l2', axis=1)
+                X_te_s = normalize(X_te, norm='l2', axis=1)
+                fit_and_record(
+                    X_tr_s,
+                    X_val_s,
+                    X_te_s,
+                    {
+                        'Dataset': d_name.upper(),
+                        'Encoder': 'SMILES_1D',
+                        'Dim': dim,
+                        'Depth': 0,
+                        'FPE_Sigma': 0.0,
+                        'Use_Bond': False,
+                        'Use_Chirality': False,
+                        'Gramsize': gram,
+                    }
+                )
 
-            # Track B: Advanced HDF Graph Encoder
-            for idx, h_comb in enumerate(hdf_combinations, 1):
-                depth = h_comb['depth']
-                sigma = h_comb['fpe_step_scale']
-                use_bonds = h_comb['use_bond_types']
-                use_chiral = h_comb['use_chirality']
-                
-                # Instantiate optimized Advanced Graph Encoder
+            # Track B: Advanced HDF Graph Encoder (sigma decoupled)
+            hdf_total = len(struct_combinations) * len(sigma_candidates)
+            processed = 0
+
+            compute_diameter = has_positive_sigma
+            prep_cache = {}
+            for use_bonds in encoders_cfg['advanced_hdf']['use_bond_types']:
+                for use_chiral in encoders_cfg['advanced_hdf']['use_chirality']:
+                    prep_encoder = AdvancedGraphEncoder(
+                        dim=dim,
+                        depth=1,
+                        sigma=1.0,
+                        seed=val_seed,
+                        use_global_attributes=has_positive_sigma,
+                        use_bond_types=bool(use_bonds),
+                        use_chirality=bool(use_chiral),
+                    )
+
+                    (
+                        feat_indices,
+                        edge_index,
+                        batch_indices,
+                        num_graphs,
+                        edge_weights,
+                        chiral_tags,
+                        global_attrs,
+                    ) = prepare_batch_rs(
+                        smiles_list,
+                        prep_encoder.atom_to_idx,
+                        prep_encoder.FEATURES,
+                        prep_encoder.feature_bins,
+                        use_bond_types=bool(use_bonds),
+                        bond_residual_weight=prep_encoder.bond_residual_weight,
+                        use_chirality=bool(use_chiral),
+                        compute_diameter=compute_diameter,
+                    )
+
+                    global_attrs_arr = np.asarray(global_attrs, dtype=np.float64) if compute_diameter else None
+                    prep_cache[(bool(use_bonds), bool(use_chiral))] = (
+                        feat_indices,
+                        edge_index,
+                        batch_indices,
+                        num_graphs,
+                        edge_weights,
+                        chiral_tags,
+                        global_attrs_arr,
+                    )
+
+            for s_comb in struct_combinations:
+                depth = int(s_comb['depth'])
+                use_bonds = bool(s_comb['use_bond_types'])
+                use_chiral = bool(s_comb['use_chirality'])
+
                 hdf_enc = AdvancedGraphEncoder(
                     dim=dim,
                     depth=depth,
-                    sigma=sigma,
+                    sigma=1.0,
                     seed=val_seed,
-                    use_global_attributes=(sigma > 0.0),
+                    use_global_attributes=has_positive_sigma,
                     use_bond_types=use_bonds,
                     use_chirality=use_chiral,
                 )
-                data_HV_hdf = hdf_enc.encode(smiles_list)
-                
-                # Fast numpy slice (0.0001 seconds!)
-                X_tr = data_HV_hdf[train_idx]
-                X_val = data_HV_hdf[val_idx]
-                X_te = data_HV_hdf[test_idx]
-                
-                x_scaler = StandardScaler()
-                X_tr_s = normalize(x_scaler.fit_transform(X_tr), norm='l2')
-                X_val_s = normalize(x_scaler.transform(X_val), norm='l2')
-                X_te_s = normalize(x_scaler.transform(X_te), norm='l2')
-                
-                if target_decoder == "solver":
-                    solver_model = ClosedFormSolverHDRegressor()
-                    solver_model.tune_lambda(X_tr_s, y_tr_s, X_val_s, y_val_s, lambda_candidates=l2_candidates)
-                    
-                    y_pred_val = y_scaler.inverse_transform(solver_model.predict(X_val_s).reshape(-1, 1)).flatten()
-                    y_pred_te = y_scaler.inverse_transform(solver_model.predict(X_te_s).reshape(-1, 1)).flatten()
-                    
-                    results.append({
-                        'Dataset': d_name.upper(), 'Encoder': 'Advanced_HDF', 'Model': 'Closed-Form Solver',
-                        'Dim': dim, 'Depth': depth, 'FPE_Sigma': sigma,
-                        'Use_Bond': use_bonds, 'Use_Chirality': use_chiral,
-                        'Gramsize': 0, 'L2_Reg': float(solver_model.l2_reg),
-                        'Num_Models': 1, 'Learning_Rate': 0.0, 'Epochs': 0,
-                        'Val_R2': float(r2_score(y_val, y_pred_val)),
-                        'Val_RMSE': float(np.sqrt(mean_squared_error(y_val, y_pred_val))),
-                        'Val_MAE': float(mean_absolute_error(y_val, y_pred_val)),
-                        'Test_R2': float(r2_score(y_te_true, y_pred_te)),
-                        'Test_RMSE': float(np.sqrt(mean_squared_error(y_te_true, y_pred_te))),
-                        'Test_MAE': float(mean_absolute_error(y_te_true, y_pred_te))
-                    })
 
-                if idx % 15 == 0 or idx == len(hdf_combinations):
-                    print(f"  Processed HDF config [{idx:02d}/{len(hdf_combinations)}] for D={dim}")
+                (
+                    feat_indices,
+                    edge_index,
+                    batch_indices,
+                    num_graphs,
+                    edge_weights,
+                    chiral_tags,
+                    global_attrs_arr,
+                ) = prep_cache[(use_bonds, use_chiral)]
+
+                raw_graph_emb, _ = encode_batch_rs(
+                    hdf_enc.codebook,
+                    feat_indices,
+                    edge_index,
+                    batch_indices,
+                    num_graphs,
+                    depth,
+                    hdf_enc.normalize,
+                    edge_weights,
+                    chiral_tags,
+                    hdf_enc.chirality_residual_weight,
+                )
+                raw_graph_emb = np.asarray(raw_graph_emb, dtype=np.float64)
+
+                for sigma in sigma_candidates:
+                    sigma = float(sigma)
+                    if sigma > 0.0 and global_attrs_arr is not None:
+                        hdf_enc.sigma = sigma
+                        h_size = hdf_enc._fractional_power_encoding(global_attrs_arr[:, 0:1], hdf_enc.fpe_phases[0])
+                        h_diam = hdf_enc._fractional_power_encoding(global_attrs_arr[:, 1:2], hdf_enc.fpe_phases[1])
+                        g_attr = h_size + h_diam
+                        data_HV_hdf = raw_graph_emb + hdf_enc.global_attr_weight * normalize(g_attr, norm='l2', axis=1)
+                    else:
+                        data_HV_hdf = raw_graph_emb
+
+                    X_tr = data_HV_hdf[train_idx]
+                    X_val = data_HV_hdf[val_idx]
+                    X_te = data_HV_hdf[test_idx]
+
+                    X_tr_s = normalize(X_tr, norm='l2', axis=1)
+                    X_val_s = normalize(X_val, norm='l2', axis=1)
+                    X_te_s = normalize(X_te, norm='l2', axis=1)
+
+                    fit_and_record(
+                        X_tr_s,
+                        X_val_s,
+                        X_te_s,
+                        {
+                            'Dataset': d_name.upper(),
+                            'Encoder': 'Advanced_HDF',
+                            'Dim': dim,
+                            'Depth': depth,
+                            'FPE_Sigma': sigma,
+                            'Use_Bond': use_bonds,
+                            'Use_Chirality': use_chiral,
+                            'Gramsize': 0,
+                        }
+                    )
+
+                    processed += 1
+                    if processed % 15 == 0 or processed == hdf_total:
+                        print(f"  Processed HDF config [{processed:02d}/{hdf_total}] for D={dim}")
 
     return pd.DataFrame(results)
 
@@ -335,20 +457,28 @@ def plot_fig4_feature_ablations(df: pd.DataFrame, fig_dir: str):
 
 
 def plot_fig5_dim_scaling_phase2(df: pd.DataFrame, fig_dir: str):
-    """Figure 5: Dimensionality saturation on Advanced HDF graph encoder."""
-    df_hdf = df[df['Encoder'] == 'Advanced_HDF'].copy()
-    best_dim = df_hdf.groupby(['Dataset', 'Model', 'Dim'])['Val_R2'].max().reset_index()
-    
+    """Figure 5: Dimensionality scaling comparison for Advanced HDF and 1D SMILES."""
+    best_dim = df.groupby(['Dataset', 'Encoder', 'Dim'])['Val_R2'].max().reset_index()
+    best_dim['Series'] = best_dim['Dataset'].astype(str) + ' | ' + best_dim['Encoder'].astype(str)
+
     fig, ax = plot_line_comparison(
-        best_dim, 'Dim', 'Val_R2', 'Dataset',
-        title='Figure 5: Dimensionality Scaling & Saturation of Advanced HDF Encoder',
+        best_dim,
+        'Dim',
+        'Val_R2',
+        'Series',
+        title='Figure 5: Dimensionality Scaling (Advanced HDF vs 1D SMILES)',
         ylabel='Maximum Validation R2 Score',
         xlabel='Hypervector Dimensionality (D)',
-        palette='bright',
-        figsize=(9, 5.5)
+        palette='deep',
+        figsize=(10.5, 6.0),
+        linewidth=2.3,
+        markersize=7,
     )
+
     all_dims = sorted(df['Dim'].unique().tolist())
     ax.set_xticks(all_dims)
+    ax.legend(title='Dataset / Encoder', bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0.0)
+    fig.tight_layout()
     os.makedirs(fig_dir, exist_ok=True)
     fig.savefig(os.path.join(fig_dir, 'fig5_dim_scaling_phase2.png'), dpi=300, bbox_inches='tight')
 
