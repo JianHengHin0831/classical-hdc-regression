@@ -1,0 +1,38 @@
+esol:
+  best_smiles_1d:
+    dim: 2000
+    gramsize: 3
+    l2_reg: 0.2682695795279726
+  best_advanced_hdf:
+    dim: 2000
+    depth: 4
+    sigma: 5.0
+    use_bond_types: true
+    use_chirality: true
+    l2_reg: 0.517947467923121
+
+freesolv:
+  best_smiles_1d:
+    dim: 2000
+    gramsize: 3
+    l2_reg: 0.7196856730011519
+  best_advanced_hdf:
+    dim: 2000
+    depth: 2
+    sigma: 2.0
+    use_bond_types: false
+    use_chirality: false
+    l2_reg: 0.1
+
+lipophilicity:
+  best_smiles_1d:
+    dim: 4000
+    gramsize: 3
+    l2_reg: 1.3894954943731377
+  best_advanced_hdf:
+    dim: 4000
+    depth: 4
+    sigma: 5.0
+    use_bond_types: false
+    use_chirality: false
+    l2_reg: 0.13894954943731375
